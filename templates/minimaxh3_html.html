@@ -313,6 +313,14 @@
         <div class="collapsible-body" id="loraBody">
           <div id="loraList"></div>
           <button class="ghost btn-mini" id="loraAdd" style="margin-top:4px;">＋ LoRA</button>
+          <div class="row" style="margin-top:6px;" title="Cómo aplica H3PowerLoraStack las LoRAs sobre pesos cuantizados (W4A8/INT8/W6A8)."><label>Capas cuantizadas</label>
+            <select id="h3LoraMode">
+              <option value="smart" selected>Automático (merge con H3 Sparse/MemOpt)</option>
+              <option value="auto">Auto (branch en cuantizadas + merge en el resto)</option>
+              <option value="branch">Branch (solo rama, sin tocar pesos)</option>
+              <option value="merge">Merge (fusionar todo · sin branch bank)</option>
+            </select>
+          </div>
         </div>
       </div>
       <div class="panel">

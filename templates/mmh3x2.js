@@ -2162,6 +2162,10 @@ function applyWorkflow(workflow){
   loras.splice(0, loras.length, ...workflowLoras(workflow));
   renderLoras();
   saveLoraState();
+  if(workflow["145"]?.class_type === "H3PowerLoraStack"){
+    const ql = workflow["145"].inputs?.quantized_layers;
+    if(ql === "auto" || ql === "branch" || ql === "merge") setH3LoraMode(ql);
+  }
 
   // 8. Sampler & Scheduler
   const samplerNode = workflow["123"] || findByClass("KSamplerSelect");
@@ -2537,6 +2541,7 @@ async function enqueueFaceRefineCurrent(slotIndex = 3){
     seed: Math.floor(Math.random() * 100000000),
     batchSize: 1,
     attentionBackend: getAttentionBackendState(),
+    h3LoraMode: getH3LoraMode(),
     h3opt: getH3OptState(),
     solH3: getSolH3State(),
     faceRefine: getFaceRefineState(),
@@ -2873,6 +2878,7 @@ function saveSettings(){
     vaeModel: $("vaeModel")?.value || "",
     attentionBackend: getAttentionBackendState(),
     attentionOptimizer: IS_BLOCKATT ? getAttentionOptimizerState() : null,
+    h3LoraMode: getH3LoraMode(),
     h3opt: getH3OptState(),
     aimdo: IS_BLOCKATT ? getAimdoState() : null,
     purgeVram: !!$("purgeVram")?.checked,
@@ -4145,8 +4151,10 @@ function buildGraph(j){
   }
 
   // 8. LoRAs: un único H3PowerLoraStack
+  const h3OptActive = Object.values(g).some(n => n && (n.class_type === "H3MemoryOptimization" || n.class_type === "H3SparseAttention" || n.class_type === "H3SparseAttentionAdvanced"));
+  const loraOpts = h3LoraQuantizedOpts(j?.h3LoraMode ?? getH3LoraMode(), h3OptActive);
   if(loras.some(l => l.on && l.lora)){
-    g["145"] = h3LoraStackNode([currentModelNode, 0], loras);
+    g["145"] = h3LoraStackNode([currentModelNode, 0], loras, "H3 Power LoRA Stack", loraOpts);
     currentModelNode = "145";
   }
 
@@ -5295,7 +5303,7 @@ function buildGraph(j){
         chain(N.LR_MEMOPT, { class_type: "H3MemoryOptimization", inputs: h3MemOptInputs(attnMemMode), _meta: { title: "H3 Memory Optimization refinado" } });
       }
       if(lrState.lora){
-        chain(N.LR_LORA, h3LoraStackNode(null, [{ on: true, lora: lrState.lora, strength: lrState.loraStrength }], "LoRA refinado"));
+        chain(N.LR_LORA, h3LoraStackNode(null, [{ on: true, lora: lrState.lora, strength: lrState.loraStrength }], "LoRA refinado", loraOpts));
       }
       if(g["170"]) chain(N.LR_PREVIEW, { ...g["170"], _meta: { title: "Preview refinado" } });
       log(`🔬 Refinado con ${refUnet.split("/").pop()}${refKeep != null ? ` (VSA ${refKeep}%)` : (g[N.LR_MEMOPT] ? " + Memory Optimization" : "")}${lrState.lora ? ` + ${lrState.lora.split("/").pop()}` : ""}`);
@@ -6034,6 +6042,7 @@ async function queueJob(runMode){
     seed: baseSeed,
     batchSize,
     attentionBackend: getAttentionBackendState(),
+    h3LoraMode: getH3LoraMode(),
     h3opt: getH3OptState(),
     attentionOptimizer: IS_BLOCKATT ? getAttentionOptimizerState() : null,
     aimdo: IS_BLOCKATT ? getAimdoState() : null,

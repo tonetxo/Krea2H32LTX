@@ -535,6 +535,7 @@ function saveH3Settings(){
     mode: currentMode,
     refImageSize: $("refImageSize")?.value || "match",
     r2vAnchorFirst: $("r2vAnchorFirst")?.checked ?? true,
+    h3LoraMode: getH3LoraMode(),
     h3opt: getH3OptState(),
     sigmaShift: getSigmaShiftState(),
     spectrum: getSpectrumState(),
@@ -2671,6 +2672,7 @@ function snapshotJob(){
     mode: currentMode,
     refImageSize: $("refImageSize")?.value || "match",
     r2vAnchorFirst: $("r2vAnchorFirst")?.checked ?? true,
+    h3LoraMode: getH3LoraMode(),
     h3opt: getH3OptState(),
     sigmaShift: getSigmaShiftState(),
     spectrum: getSpectrumState(),
@@ -3160,6 +3162,10 @@ async function applyWorkflow(workflow, opts={}){
     renderLoras();
     saveLoraState();
     setMissing("LoRAs");
+  }
+  if(workflow[N.LORA1]?.class_type === "H3PowerLoraStack"){
+    const ql = workflow[N.LORA1].inputs?.quantized_layers;
+    if(ql === "auto" || ql === "branch" || ql === "merge") setH3LoraMode(ql);
   }
 
   // Attention backend (ModelAttentionBackend)
@@ -4580,7 +4586,9 @@ function buildGraph(job){
     return matched ? { ...l, lora: matched } : null;
   }).filter(Boolean);
   if(stackLoras.length){
-    g[N.LORA1] = h3LoraStackNode([currentModelNode, 0], stackLoras);
+    const h3OptActive = !!(g[N.MEM_OPT] || g[N.SPARSE_ATTN]);
+    const loraOpts = h3LoraQuantizedOpts(j?.h3LoraMode ?? getH3LoraMode(), h3OptActive);
+    g[N.LORA1] = h3LoraStackNode([currentModelNode, 0], stackLoras, "H3 Power LoRA Stack", loraOpts);
     currentModelNode = N.LORA1;
   } else {
     delete g[N.LORA1];
@@ -5461,7 +5469,9 @@ function buildGraph(job){
 
         // Turbo LoRA (ej. taomate 3step) + LoRAs de estilo del usuario (sin destilaciones turbo), en un stack
         const styleLoras = jobLoras.filter(l => l && l.on && l.lora && !/turbo|step|acc|lightx2v|fast|hyperflow/i.test(l.lora));
-        g[N.LORA_TURBO2] = h3LoraStackNode([model2Node, 0], [{ on: true, lora: p2Lora, strength: p2Strength }, ...styleLoras], "Turbo LoRA Pase 2");
+        const h3Opt2Active = !!(g[N.MEM_OPT2] || g[N.SPARSE_ATTN2]);
+        const loraOpts2 = h3LoraQuantizedOpts(j?.h3LoraMode ?? getH3LoraMode(), h3Opt2Active);
+        g[N.LORA_TURBO2] = h3LoraStackNode([model2Node, 0], [{ on: true, lora: p2Lora, strength: p2Strength }, ...styleLoras], "Turbo LoRA Pase 2", loraOpts2);
         model2Node = N.LORA_TURBO2;
 
         // Sol-H3 en pase 2 si está activo

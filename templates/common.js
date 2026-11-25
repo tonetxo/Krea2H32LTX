@@ -1165,6 +1165,19 @@ function loadLoraState() {
 // merge estándar descuantizar + sumar + recuantizar emborrona con bases INT8) y fusiona
 // el resto. "branch" descarta las que no admiten rama (mlp.fc2 en INT8): ~1/4 de la LoRA.
 const H3_LORA_STACK_OPTS = { quantized_layers: "auto", adaln_port: "auto" };
+function resolveH3QuantizedLayers(mode, h3OptActive){
+  if(mode === "auto" || mode === "branch" || mode === "merge") return mode;
+  return h3OptActive ? "merge" : "auto";
+}
+function h3LoraQuantizedOpts(mode, h3OptActive){
+  const q = resolveH3QuantizedLayers(mode, h3OptActive);
+  return q !== "auto" ? { quantized_layers: q } : null;
+}
+function getH3LoraMode(){ return $("h3LoraMode")?.value || "smart"; }
+function setH3LoraMode(mode){
+  if($("h3LoraMode")) $("h3LoraMode").value = ["smart", "auto", "branch", "merge"].includes(mode) ? mode : "smart";
+  try { if(typeof CONFIG !== "undefined" && CONFIG.LORA_STATE_KEY) localStorage.setItem(CONFIG.LORA_STATE_KEY + "_qmode", getH3LoraMode()); } catch(_){}
+}
 function h3LoraStackNode(modelRef, loraList, title = "H3 Power LoRA Stack", opts = null){
   const inputs = { model: modelRef, ...H3_LORA_STACK_OPTS, ...(opts || {}) };
   loraList.filter(l => l && l.on && l.lora).forEach((l, i) => {
@@ -2476,6 +2489,13 @@ function initCommon(){
   // LoRA state
   loadLoraState(); renderLoras(); loadModels();
   $("loraAdd")?.addEventListener("click", () => { loras.push({ on: true, lora: "", strength: 1.0 }); renderLoras(); saveLoraState(); });
+  if($("h3LoraMode") && typeof CONFIG !== "undefined" && CONFIG.LORA_STATE_KEY){
+    try {
+      const savedQ = localStorage.getItem(CONFIG.LORA_STATE_KEY + "_qmode");
+      if(savedQ) setH3LoraMode(savedQ);
+    } catch(_){}
+    $("h3LoraMode").addEventListener("change", () => setH3LoraMode($("h3LoraMode").value));
+  }
 
   // Enhancer shared listeners
   $("enhancerToggle").addEventListener("click", () => {
