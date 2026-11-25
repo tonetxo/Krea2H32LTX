@@ -1165,8 +1165,8 @@ function loadLoraState() {
 // merge estándar descuantizar + sumar + recuantizar emborrona con bases INT8) y fusiona
 // el resto. "branch" descarta las que no admiten rama (mlp.fc2 en INT8): ~1/4 de la LoRA.
 const H3_LORA_STACK_OPTS = { quantized_layers: "auto", adaln_port: "auto" };
-function h3LoraStackNode(modelRef, loraList, title = "H3 Power LoRA Stack"){
-  const inputs = { model: modelRef, ...H3_LORA_STACK_OPTS };
+function h3LoraStackNode(modelRef, loraList, title = "H3 Power LoRA Stack", opts = null){
+  const inputs = { model: modelRef, ...H3_LORA_STACK_OPTS, ...(opts || {}) };
   loraList.filter(l => l && l.on && l.lora).forEach((l, i) => {
     inputs[`lora_${i + 1}`] = { on: true, lora: l.lora, strength: l.strength ?? 1.0 };
   });

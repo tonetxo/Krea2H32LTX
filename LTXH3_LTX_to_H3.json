@@ -51,7 +51,7 @@
   "5": {
     "class_type": "VAELoader",
     "inputs": {
-      "vae_name": "LTX-2/ltx-2.5-video-vae-bf16.safetensors"
+      "vae_name": "LTX-2/ltx-2.5-video-vae-conv-bf16.safetensors"
     },
     "_meta": {
       "title": "Pass 1: LTX-2.5 Video VAE"
@@ -289,7 +289,7 @@
   "21": {
     "class_type": "VAELoader",
     "inputs": {
-      "vae_name": "MiniMaxH3/minimax_h3_video_vae_int8_convrot.safetensors"
+      "vae_name": "MiniMaxH3/minimax_h3_video_vae_fp16.safetensors"
     },
     "_meta": {
       "title": "Pass 2: MiniMax H3 Video VAE (INT8 ConvRot)"
@@ -396,7 +396,7 @@
         "28",
         0
       ],
-      "lora_name": "h3/minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+      "lora_name": "h3/minimax_h3_fl2v_turbo_8step_v1.2_768p_comfyui_bf16.safetensors",
       "strength_model": 1.0
     },
     "_meta": {
@@ -605,7 +605,7 @@
       "min_tokens": 12288,
       "extra_tokens": 256,
       "sink_conditioning": "exact_kv_and_rows",
-      "verbose": true
+      "verbose": false
     },
     "_meta": {
       "title": "Pass 2: Model Sparse Attention (Sol-Attn Chunked)"

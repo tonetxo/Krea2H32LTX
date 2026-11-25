@@ -101,6 +101,7 @@
           <div class="row slider-row"><label>Temperatura</label><input type="range" id="llmTemp" min="0" max="1.5" step="0.05" value="0.4"><div class="slider-val" id="llmTempVal">0.40</div></div>
           <div class="row"><label>Contexto (num_ctx)</label><input type="number" id="llmCtx" value="8192" min="1024" step="1024"></div>
           <div class="row"><label>keep_alive (min) <span class="hint">0 = descargar al acabar (libera VRAM)</span></label><input type="number" id="llmKeepAlive" value="0" min="-1" max="120" step="1"></div>
+          <div class="hint" id="llmKeepAliveHint" style="font-size:10px;display:none;margin:-4px 0 6px;"></div>
         </div>
         <div class="sysprompt-block" data-model="ltx">
           <label>System prompt LTX-2.5</label>
@@ -114,7 +115,7 @@
         </div>
         <div class="row"><label>Prompt LTX-2.5 <span class="hint" id="promptLtxHint">(lo rellena Ollama al generar)</span></label><textarea id="promptLtx" class="model-prompt" placeholder="Texto que recibe el encoder de LTX-2.5..."></textarea></div>
         <div class="row"><label>Prompt MiniMax H3 <span class="hint" id="promptH3Hint">(lo rellena Ollama al generar)</span></label><textarea id="promptH3" class="model-prompt" placeholder="integrated_multimodal_description: [Shot 1] ..."></textarea></div>
-        <div class="row"><label>Negativo LTX-2.5</label><textarea id="negLtx" class="model-prompt" style="min-height:48px;"></textarea></div>
+        <div class="row"><label>Negativo LTX-2.5 <span class="hint" id="negLtxHint"></span></label><textarea id="negLtx" class="model-prompt" style="min-height:48px;"></textarea></div>
       </div>
     </div>
 
@@ -131,6 +132,11 @@
         <div class="two-col"><div class="row"><label>Ancho base</label><input type="number" id="width" value="768" min="256" step="32"></div><div class="row"><label>Alto base</label><input type="number" id="height" value="448" min="256" step="32"></div></div>
         <div class="hint" id="resHint" style="font-size:10.5px;margin-bottom:8px;"></div>
         <div class="two-col"><div class="row"><label>Fotogramas <span class="hint">(8n+1)</span></label><input type="number" id="frames" value="73" min="9" step="8"></div><div class="row"><label>Variantes (batch)</label><input type="number" id="batchSize" value="1" min="1" max="32" step="1"></div></div>
+        <div class="res-presets" id="framePresets" style="margin-bottom:6px;">
+          <button type="button" class="ghost btn-mini" data-frames="73" title="Exacto en LTX y H3 (3.0 s)">73f (3s ✓)</button>
+          <button type="button" class="ghost btn-mini" data-frames="121" title="5.0 s (H3 ajusta a 124f)">121f (5s)</button>
+          <button type="button" class="ghost btn-mini" data-frames="209" title="Exacto en LTX y H3 (8.7 s)">209f (8.7s ✓)</button>
+        </div>
         <div class="hint" id="framesHint" style="font-size:10.5px;"></div>
       </div>
 
@@ -140,7 +146,18 @@
         <div class="row"><label>UNet</label><select id="ltxUnet"></select></div>
         <div class="row"><label>Text encoder</label><select id="ltxClip"></select></div>
         <div class="two-col"><div class="row"><label>VAE vídeo</label><select id="ltxVaeV"></select></div><div class="row"><label>VAE audio</label><select id="ltxVaeA"></select></div></div>
-        <div class="lora-block"><div class="lora-head"><span>LoRAs</span><button class="ghost btn-mini" data-lora-add="ltx">＋ LoRA</button></div><div id="ltxLoras"></div></div>
+        <div class="row"><label>Atención densa</label>
+          <select id="ltxAttnBackend">
+            <option value="comfy kitchen attention" selected>Comfy Kitchen INT8 (recomendado 5070 Ti)</option>
+            <option value="sageattn3">SageAttention 3 (Blackwell)</option>
+            <option value="default">Por defecto (ComfyUI)</option>
+          </select>
+        </div>
+        <div class="two-col">
+          <div class="row"><label>Video CFG <span class="hint">(1 = sin neg.)</span></label><input type="number" id="ltxVideoCfg" value="1.0" min="1" max="15" step="0.1"></div>
+          <div class="row"><label>Audio CFG</label><input type="number" id="ltxAudioCfg" value="1.0" min="1" max="15" step="0.1"></div>
+        </div>
+        <div class="lora-block"><div class="lora-head"><span>LoRAs</span><button class="ghost btn-mini" data-lora-add="ltx">＋ LoRA</button></div><div id="ltxLoras"></div><div class="hint" id="ltxLoraHint" style="font-size:10px;"></div></div>
         <div class="sampling-block" data-model="ltx"></div>
       </div>
 
@@ -148,7 +165,14 @@
         <div class="row"><label>UNet</label><select id="h3Unet"></select></div>
         <div class="row"><label>Text encoder</label><select id="h3Clip"></select></div>
         <div class="two-col"><div class="row"><label>VAE vídeo</label><select id="h3VaeV"></select></div><div class="row"><label>VAE audio</label><select id="h3VaeA"></select></div></div>
-        <div class="lora-block"><div class="lora-head"><span>LoRAs</span><button class="ghost btn-mini" data-lora-add="h3">＋ LoRA</button></div><div id="h3Loras"></div></div>
+        <div class="row"><label>Atención densa</label>
+          <select id="h3AttnBackend">
+            <option value="comfy kitchen attention" selected>Comfy Kitchen INT8 (recomendado)</option>
+            <option value="pytorch attention">PyTorch SDPA</option>
+            <option value="default">Por defecto (ComfyUI)</option>
+          </select>
+        </div>
+        <div class="lora-block"><div class="lora-head"><span>LoRAs</span><button class="ghost btn-mini" data-lora-add="h3">＋ LoRA</button></div><div id="h3Loras"></div><div class="hint" id="h3LoraHint" style="font-size:10px;"></div></div>
         <div class="sampling-block" data-model="h3"></div>
         <div class="row"><label>Atención dispersa (sparse)</label>
           <select id="h3Sparse">
@@ -156,13 +180,14 @@
             <option value="sla">Block Sparse · top-k (SLA)</option>
             <option value="bsvsa">Block Sparse · VSA nativo (sin capas gate: 10Eros Max…)</option>
             <option value="vsa">VSA (FastH3 · H3VSAAttention)</option>
-            <option value="h3sparse">H3 Sparse (H3-Optimizations)</option>
+            <option value="h3sparse">H3 Sparse Advanced (64Q×32KV Calibrated)</option>
             <option value="none">Ninguna (densa)</option>
           </select>
         </div>
         <div id="sparseParams"></div>
-        <label class="row" style="align-items:center;gap:6px;font-size:11px;margin-bottom:4px;" title="Trocea la MLP y QKV de H3: menos VRAM a cambio de más tiempo. Útil para subir resolución o frames en LTX → H3."><input type="checkbox" id="h3MemOpt" style="width:auto;margin:0;"> H3 Memory Optimization (más resolución o frames, más lento)</label>
-        <div class="row" id="h3MemModeRow" style="display:none;"><label>Modo de memoria</label><select id="h3MemMode"><option value="Lower VRAM (slower)">Lower VRAM (más lento)</option><option value="Standard">Standard</option></select></div>
+        <label class="row" style="align-items:center;gap:6px;font-size:11px;margin-bottom:4px;" title="Trocea la MLP y QKV de H3: menos VRAM a cambio de más tiempo. Útil para subir resolución o frames en LTX → H3."><input type="checkbox" id="h3MemOpt" style="width:auto;margin:0;"> H3 Memory Optimization (más resolución o frames)</label>
+        <div class="row" id="h3MemModeRow" style="display:none;"><label>Modo de memoria</label><select id="h3MemMode"><option value="Standard" selected>Standard (recomendado 16 GB)</option><option value="Lower VRAM (slower)">Lower VRAM (más lento)</option></select></div>
+        <label class="row" style="align-items:center;gap:6px;font-size:11px;margin-bottom:4px;" title="Decodifica el vídeo H3 por bloques espaciales/temporales (útil en clips largos o >1080p si se acerca a 16 GB VRAM)."><input type="checkbox" id="h3TiledDecode" style="width:auto;margin:0;"> Decode H3 por tiles (clips largos / &gt;1080p)</label>
         <div class="hint" id="sparseHint" style="font-size:10px;"></div>
       </div>
 
@@ -252,7 +277,13 @@
       </div>
 
       <div class="panel">
-        <h2>Gestión de memoria</h2>
+        <h2>Gestión de memoria y preview</h2>
+        <div class="row"><label>Calidad de preview animado</label>
+          <select id="previewProfile">
+            <option value="light" selected>Ligero (512 px · 16f, recomendado)</option>
+            <option value="full">Completo (768 px · 32f)</option>
+          </select>
+        </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button id="btnOffloadVram" type="button" class="ghost btn-mini" title="Descarga los modelos de la VRAM a la RAM sin borrarlos">Descargar VRAM a RAM</button>
           <button id="btnFreeMemory" type="button" class="ghost btn-mini" title="Purga los modelos de VRAM y RAM">Liberar todo</button>

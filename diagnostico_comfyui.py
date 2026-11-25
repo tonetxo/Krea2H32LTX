@@ -120,7 +120,7 @@ REQUIRED_PACKAGES = [
         "repo": "https://github.com/tonetxo/ComfyUI-H3PromptStudio",
         "nodes": ["MiniMaxH3ReferenceToVideo", "MiniMaxH3SigmaShift", "ModelAttentionBackend"],
         "critical": True,
-        "workflows": ["MMH3X2", "MiniMaxH3"],
+        "workflows": ["MMH3X2", "MiniMaxH3", "LTXH3 (ModelAttentionBackend)"],
     },
     {
         "name": "LTXWeb-VideoFX (incluido)",
@@ -161,9 +161,9 @@ REQUIRED_PACKAGES = [
     {
         "name": "H3-Optimizations",
         "repo": "https://github.com/Zironic/H3-Optimizations",
-        "nodes": ["H3VSAAttention", "H3MemoryOptimization", "H3SparseAttention", "H3AIMDOResidencyLimiter"],
+        "nodes": ["H3VSAAttention", "H3MemoryOptimization", "H3SparseAttention", "H3SparseAttentionAdvanced", "H3AIMDOResidencyLimiter"],
         "critical": False,
-        "workflows": ["MiniMaxH3 (VSA Attention, AIMDO)", "LTXH3 (sparse VSA / H3 Sparse / Memory Optimization)"],
+        "workflows": ["MiniMaxH3 (VSA Attention, AIMDO)", "LTXH3 (sparse VSA / H3 Sparse Advanced / Memory Optimization)"],
     },
 ]
 

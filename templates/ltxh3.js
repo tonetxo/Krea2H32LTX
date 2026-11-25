@@ -65,19 +65,35 @@ const roleOf = (dir, model) => DIRS[dir].p1 === model ? "p1" : "p2";
 // --- LISTAS DE MODELOS POR FAMILIA ---
 const isH3Name = n => /minimax|fasth3|(^|\/)h3[\/_-]/i.test(n);
 const isLtxName = n => /ltx/i.test(n) && !isH3Name(n);
+const uniq = arr => [...new Set(arr || [])];
 function familyList(list, model, extra){
-  const out = (list || []).filter(n => (model === "h3" ? isH3Name(n) : isLtxName(n)) && (!extra || extra(n)));
-  return out.length ? out : (list || []);
+  const out = uniq(list).filter(n => (model === "h3" ? isH3Name(n) : isLtxName(n)) && (!extra || extra(n)));
+  return out.length ? out : uniq(list);
 }
 const MODEL_LISTS = {
-  unet:  m => familyList(AVAILABLE_UNETS, m),
+  unet:  m => familyList(AVAILABLE_UNETS, m, n => !/h3_image|minimax_h3_image/i.test(n)),
   // Encoders y upscalers no siempre llevan la familia en el nombre (p.ej. gemma-3 sin "ltx").
-  clip:  m => (AVAILABLE_CLIPS || []).filter(n => m === "h3" ? /qwen3vl/i.test(n) : /gemma/i.test(n)),
-  vaeV:  m => familyList(AVAILABLE_VAES, m, n => /video/i.test(n) || (m === "ltx" && !/audio/i.test(n))),
+  clip:  m => {
+    const clips = uniq(AVAILABLE_CLIPS);
+    if(m !== "h3") return clips.filter(n => /gemma/i.test(n));
+    const q32 = clips.filter(n => /qwen3vl_32b/i.test(n));
+    return q32.length ? q32 : clips.filter(n => /qwen3vl/i.test(n));
+  },
+  vaeV:  m => familyList(AVAILABLE_VAES, m, n => !/image_vae|h3_image/i.test(n) && (/video/i.test(n) || (m === "ltx" && !/audio/i.test(n)))),
   vaeA:  m => familyList(AVAILABLE_VAES, m, n => /audio/i.test(n)),
   lora:  m => familyList(AVAILABLE_LORAS, m),
-  upscaler: m => (AVAILABLE_LATENT_UPSCALERS || []).filter(n => m === "h3" ? isH3Name(n) : /ltx/i.test(n) && /spatial/i.test(n)),
+  upscaler: m => uniq(AVAILABLE_LATENT_UPSCALERS).filter(n => m === "h3" ? isH3Name(n) : /ltx/i.test(n) && /spatial/i.test(n)),
 };
+
+function resolveExisting(val, list, preferred = []){
+  if(!list || !list.length) return val;
+  if(val && list.includes(val)) return val;
+  for(const pat of preferred){
+    const hit = list.find(n => pat.test(n));
+    if(hit) return hit;
+  }
+  return list[0];
+}
 
 // keep_percent VSA con el que se entrenó cada checkpoint FastH3; null = no es FastH3.
 function fastH3TrainedKeep(unetName){
@@ -86,12 +102,19 @@ function fastH3TrainedKeep(unetName){
   if(u.includes("omniref") || u.includes("preview")) return 10;
   return 20;
 }
+function isH3BuiltinTurbo(unetName){
+  return /10eros.*turbo|turbo\d|fasth3/i.test(unetName || "");
+}
+function isH3TurboLora(loraName){
+  return /turbo|3step|4step|8step|hyperflow/i.test(loraName || "");
+}
 
 // --- ESTADO POR DEFECTO (leído de los grafos) ---
 function samplingFromGraph(dir, model){
   const d = DIRS[dir], m = d[model], g = d.graph;
   const sigmas = g[m.SIGMAS]?.inputs?.sigmas || "";
   const steps = Math.max(1, sigmas.split(",").length - 1);
+  const role = roleOf(dir, model);
   const s = {
     sampler: g[m.SAMPLER_SEL]?.inputs?.sampler_name || "euler",
     mode: "manual",
@@ -99,32 +122,47 @@ function samplingFromGraph(dir, model){
     scheduler: model === "ltx" ? "ltxv" : "simple",
     steps,
     denoise: parseFloat(sigmas.split(",")[0]) || 1.0,
+    attnBackend: "comfy kitchen attention",
   };
+  if(model === "ltx"){
+    s.videoCfg = g[m.GUIDER]?.inputs?.video_cfg ?? 1.0;
+    s.audioCfg = g[m.GUIDER]?.inputs?.audio_cfg ?? 1.0;
+  }
   if(model === "h3"){
     const sp = g[m.SPARSE]?.inputs || {};
+    s.tiledDecode = false;
     s.sparse = {
       mode: sp.selection === "vsa" ? "bsvsa" : (sp.selection || "sol-attn"),
       tau: sp["selection.tau"] ?? 1.3,
       keep: sp["selection.keep_percent"] ?? 10,
       vsaKeep: 20,
       budget: 0.30,
-      start: sp.start_percent ?? 0.0,
+      h3Backend: "Kitchen INT8 64Q x 32KV (Quality)",
+      earlySteps: role === "p1" ? 2 : 0,
+      earlyKv: 0.6833,
+      headBudgets: "Calibrated",
+      start: sp.start_percent ?? (role === "p1" ? 0.15 : 0.0),
       end: sp.end_percent ?? 1.0,
       minTokens: sp.min_tokens ?? 12288,
       memOpt: false,
-      memMode: "Lower VRAM (slower)",
+      memMode: "Standard",
     };
   }
   return s;
 }
 function modelsFromGraph(dir, model){
   const m = DIRS[dir][model], g = DIRS[dir].graph;
+  const turboPref = [/fl2v_turbo_8step_v1\.2/i, /fl2v_turbo_8step/i, /turbo/i];
   return {
-    unet: g[m.UNET].inputs.unet_name,
-    clip: g[m.CLIP].inputs.clip_name,
-    vaeV: g[m.VAE_V].inputs.vae_name,
-    vaeA: g[m.VAE_A].inputs.vae_name,
-    loras: m.LORAS.map(id => ({ on: true, lora: g[id].inputs.lora_name, strength: g[id].inputs.strength_model })),
+    unet: resolveExisting(g[m.UNET].inputs.unet_name, MODEL_LISTS.unet(model)),
+    clip: resolveExisting(g[m.CLIP].inputs.clip_name, MODEL_LISTS.clip(model)),
+    vaeV: resolveExisting(g[m.VAE_V].inputs.vae_name, MODEL_LISTS.vaeV(model)),
+    vaeA: resolveExisting(g[m.VAE_A].inputs.vae_name, MODEL_LISTS.vaeA(model)),
+    loras: m.LORAS.map(id => {
+      const raw = g[id].inputs.lora_name;
+      const lora = model === "h3" ? resolveExisting(raw, MODEL_LISTS.lora(model), turboPref) : resolveExisting(raw, MODEL_LISTS.lora(model));
+      return { on: true, lora, strength: g[id].inputs.strength_model };
+    }),
   };
 }
 function defaultState(){
@@ -155,6 +193,7 @@ function defaultState(){
     evolveAuto: false,
     audio: { mode: "none", guide: null, music: null, musicDb: -12 },
     savePass1: false, pass1Only: false,
+    previewProfile: "light",
     i2v: { strength: 1.0, fitRes: true, llmImage: true },
     rife: { enabled: false, engine: "rtx", multiplier: 2, model: "rife_v4.26.safetensors" },
     rtx: { enabled: false, engine: "rtx", quality: "HIGHBITRATE_ULTRA", scale: 2, detail: 1.0 },
@@ -179,8 +218,20 @@ function mergeState(base, saved){
 
 const STATE_KEY = "ltxh3_ui_state_v1";
 let state = (() => {
-  try { return mergeState(defaultState(), JSON.parse(localStorage.getItem(STATE_KEY) || "null")); }
-  catch(_){ return defaultState(); }
+  try {
+    const saved = JSON.parse(localStorage.getItem(STATE_KEY) || "null");
+    const st = mergeState(defaultState(), saved);
+    // Migrar LoRA Turbo H3 v1.0 (ausente) si existe v1.2 en el disco.
+    if(st.models?.h3?.loras){
+      const h3Loras = MODEL_LISTS.lora("h3");
+      for(const l of st.models.h3.loras){
+        if(l && l.lora && !h3Loras.includes(l.lora) && /fl2v_turbo_8step_v1\.0/i.test(l.lora)){
+          l.lora = resolveExisting(l.lora, h3Loras, [/fl2v_turbo_8step_v1\.2/i, /fl2v_turbo_8step/i]);
+        }
+      }
+    }
+    return st;
+  } catch(_){ return defaultState(); }
 })();
 let _saveTimer = null;
 function saveState(){
@@ -326,6 +377,28 @@ function fillSelect(sel, list, value){
   sel.value = value || items[0] || "";
 }
 const MODEL_FIELDS = { unet: "Unet", clip: "Clip", vaeV: "VaeV", vaeA: "VaeA" };
+function renderLoraHints(){
+  const ltxNotes = [];
+  if(roleOf(state.dir, "ltx") === "p1" && state.models.ltx.loras.some(l => l.on && /crisp_enhance/i.test(l.lora || ""))){
+    ltxNotes.push("ℹ️ LTX2.3_Crisp_Enhance en pase 1 puede sobre-enfocar antes de que H3 escale a 2× (prueba desactivarla si ves halos).");
+  }
+  const missLtx = state.models.ltx.loras.filter(l => l.on && l.lora && !(AVAILABLE_LORAS || []).includes(l.lora));
+  if(missLtx.length) ltxNotes.push("⚠️ Falta en disco: " + missLtx.map(l => l.lora.split("/").pop()).join(", "));
+  $("ltxLoraHint").textContent = ltxNotes.join(" ");
+
+  const h3Notes = [];
+  const h3LorasOn = state.models.h3.loras.filter(l => l.on && l.lora);
+  if(isH3BuiltinTurbo(state.models.h3.unet) && h3LorasOn.some(l => isH3TurboLora(l.lora))){
+    h3Notes.push("⚠️ UNet con Turbo integrado + LoRA Turbo activa: riesgo de doble destilación.");
+  }
+  const sp = h3Sparse();
+  if(h3LorasOn.length && (sp.mode === "h3sparse" || memOptApplies(sp, state.models.h3.unet))){
+    h3Notes.push("ℹ️ Con H3-Optimizations se usará quantized_layers=\"merge\" en el stack para que las LoRAs no sean ignoradas por los kernels fusionados (para máxima fidelidad LoRA usa Block Sparse o un UNet turbo fusionado).");
+  }
+  const missH3 = h3LorasOn.filter(l => !(AVAILABLE_LORAS || []).includes(l.lora));
+  if(missH3.length) h3Notes.push("⚠️ Falta en disco: " + missH3.map(l => l.lora.split("/").pop()).join(", "));
+  $("h3LoraHint").textContent = h3Notes.join(" ");
+}
 function renderModels(model){
   for(const [field, suffix] of Object.entries(MODEL_FIELDS)){
     fillSelect($(model + suffix), MODEL_LISTS[field](model), state.models[model][field]);
@@ -336,7 +409,20 @@ for(const model of ["ltx", "h3"]){
   for(const [field, suffix] of Object.entries(MODEL_FIELDS)){
     $(model + suffix).addEventListener("change", (e) => {
       state.models[model][field] = e.target.value;
-      if(model === "h3" && field === "unet") applyFastH3Rule();
+      if(model === "h3" && field === "unet"){
+        if(isH3BuiltinTurbo(e.target.value)){
+          let disabledTurbo = false;
+          for(const l of state.models.h3.loras){
+            if(l.on && isH3TurboLora(l.lora)){ l.on = false; disabledTurbo = true; }
+          }
+          if(disabledTurbo){
+            renderLoraList("h3");
+            log("ℹ️ Checkpoint H3 con Turbo integrado: LoRA Turbo desactivada para evitar doble destilación.", "l-info");
+          }
+        }
+        applyFastH3Rule();
+      }
+      renderLoraHints();
       saveState();
     });
   }
@@ -358,17 +444,50 @@ function renderLoraList(model){
       <div class="slider-row"><input type="range" min="-2" max="2" step="0.05" value="${l.strength}"><div class="slider-val">${Number(l.strength).toFixed(2)}</div></div>`;
     box.querySelector(".switch").addEventListener("click", () => { l.on = !l.on; renderLoraList(model); saveState(); });
     box.querySelector(".lora-del").addEventListener("click", () => { loras.splice(i, 1); renderLoraList(model); saveState(); });
-    box.querySelector("select").addEventListener("change", (e) => { l.lora = e.target.value; saveState(); });
+    box.querySelector("select").addEventListener("change", (e) => { l.lora = e.target.value; renderLoraHints(); saveState(); });
     const rng = box.querySelector('input[type="range"]');
     rng.addEventListener("input", () => { l.strength = parseFloat(rng.value); box.querySelector(".slider-val").textContent = l.strength.toFixed(2); saveState(); });
     wrap.appendChild(box);
   });
+  renderLoraHints();
 }
 document.querySelectorAll("[data-lora-add]").forEach(btn => btn.addEventListener("click", () => {
   const model = btn.dataset.loraAdd;
   state.models[model].loras.push({ on: true, lora: MODEL_LISTS.lora(model)[0] || "", strength: 1.0 });
   renderLoraList(model); saveState();
 }));
+
+const SIGMA_PRESETS = {
+  ltx: {
+    p1: [
+      { label: "8p destilado", sampler: "euler_ancestral", sigmas: "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0" },
+      { label: "6p rápido", sampler: "euler_ancestral", sigmas: "1.0, 0.99, 0.975, 0.909375, 0.725, 0.421875, 0.0" },
+    ],
+    p2: [
+      { label: "3p refinado", sampler: "euler_ancestral", sigmas: "0.909375, 0.725, 0.421875, 0.0" },
+      { label: "4p refinado", sampler: "euler_ancestral", sigmas: "0.95, 0.85, 0.65, 0.35, 0.0" },
+    ],
+  },
+  h3: {
+    p1: [
+      { label: "8p turbo (euler)", sampler: "euler", sigmas: "1.0000, 0.9882, 0.9730, 0.9524, 0.9231, 0.8780, 0.8000, 0.6316, 0.0000" },
+      { label: "8p (res_multistep)", sampler: "res_multistep", sigmas: "1.0000, 0.9882, 0.9730, 0.9524, 0.9231, 0.8780, 0.8000, 0.6316, 0.0000" },
+      { label: "4p turbo", sampler: "euler", sigmas: "1.0000, 0.9600, 0.8800, 0.7000, 0.0000" },
+      { label: "3p TaoMate", sampler: "euler", sigmas: "1.0000, 0.9350, 0.7500, 0.0000" },
+    ],
+    p2: [
+      { label: "4p refinado", sampler: "euler", sigmas: "0.9035, 0.8000, 0.6316, 0.3158, 0.0000" },
+      { label: "4p (res_multistep)", sampler: "res_multistep", sigmas: "0.9035, 0.8000, 0.6316, 0.3158, 0.0000" },
+      { label: "3p rápido", sampler: "euler", sigmas: "0.8500, 0.6316, 0.3158, 0.0000" },
+    ],
+  },
+};
+
+function updateNegLtxHint(){
+  const s = state.sampling.ltx[roleOf(state.dir, "ltx")];
+  const cfg1 = Math.abs((s.videoCfg ?? 1) - 1) < 1e-4 && Math.abs((s.audioCfg ?? 1) - 1) < 1e-4;
+  $("negLtxHint").textContent = cfg1 ? "(omitido con CFG 1.0 · ahorra 1 pasada de Gemma-4)" : "(activo con CFG > 1)";
+}
 
 // --- UI: MUESTREO (por familia y papel) ---
 function renderSampling(model){
@@ -380,10 +499,21 @@ function renderSampling(model){
   const samplerOpts = (SAMPLERS.includes(s.sampler) ? SAMPLERS : [s.sampler, ...SAMPLERS])
     .map(n => `<option value="${n}" ${n === s.sampler ? "selected" : ""}>${n}</option>`).join("");
   const nSig = Math.max(0, s.sigmas.split(",").filter(x => x.trim()).length - 1);
+  const presets = (SIGMA_PRESETS[model]?.[role] || []).map((p, idx) => `<button type="button" class="ghost btn-mini" data-sig-preset="${idx}">${escapeHtml(p.label)}</button>`).join("");
+  if(model === "ltx"){
+    $("ltxAttnBackend").value = s.attnBackend || "comfy kitchen attention";
+    $("ltxVideoCfg").value = s.videoCfg ?? 1.0;
+    $("ltxAudioCfg").value = s.audioCfg ?? 1.0;
+    updateNegLtxHint();
+  } else {
+    $("h3AttnBackend").value = s.attnBackend || "comfy kitchen attention";
+    $("h3TiledDecode").checked = !!s.tiledDecode;
+  }
   wrap.innerHTML = `
     <div class="row"><label>Sampler <span class="hint">(${role === "p1" ? "pase 1 · base" : "pase 2 · refinado"})</span></label><select data-f="sampler">${samplerOpts}</select></div>
     <div class="seed-toggle"><div class="seg ${s.mode === "manual" ? "on" : ""}" data-mode="manual">Sigmas manuales</div><div class="seg ${s.mode === "scheduler" ? "on" : ""}" data-mode="scheduler">Scheduler + steps</div></div>
     <div data-show="manual" style="${s.mode === "manual" ? "" : "display:none"}">
+      ${presets ? `<div class="sig-presets">${presets}</div>` : ""}
       <div class="row"><label>Sigmas <span class="hint" data-f="sigHint">(${nSig} pasos)</span> <button class="ghost btn-mini" data-act="resetSig" title="Restaurar las sigmas del workflow">↺</button></label><textarea class="sigmas-text" data-f="sigmas" spellcheck="false">${escapeHtml(s.sigmas)}</textarea></div>
     </div>
     <div data-show="scheduler" style="${s.mode === "scheduler" ? "" : "display:none"}">
@@ -392,6 +522,12 @@ function renderSampling(model){
     </div>`;
   wrap.querySelector('[data-f="sampler"]').addEventListener("change", e => { s.sampler = e.target.value; saveState(); });
   wrap.querySelectorAll("[data-mode]").forEach(seg => seg.addEventListener("click", () => { s.mode = seg.dataset.mode; renderSampling(model); saveState(); }));
+  wrap.querySelectorAll("[data-sig-preset]").forEach(btn => btn.addEventListener("click", () => {
+    const p = SIGMA_PRESETS[model][role][parseInt(btn.dataset.sigPreset, 10)];
+    if(!p) return;
+    s.mode = "manual"; s.sigmas = p.sigmas; s.sampler = p.sampler;
+    renderSampling(model); saveState();
+  }));
   const sig = wrap.querySelector('[data-f="sigmas"]');
   sig.addEventListener("input", () => {
     s.sigmas = sig.value;
@@ -410,12 +546,23 @@ function renderSampling(model){
   dn.addEventListener("input", () => { s.denoise = parseFloat(dn.value); wrap.querySelector('[data-f="denoiseVal"]').textContent = s.denoise.toFixed(2); saveState(); });
   if(model === "h3") renderSparse();
 }
+$("ltxAttnBackend").addEventListener("change", e => { state.sampling.ltx[roleOf(state.dir, "ltx")].attnBackend = e.target.value; saveState(); });
+$("h3AttnBackend").addEventListener("change", e => { state.sampling.h3[roleOf(state.dir, "h3")].attnBackend = e.target.value; saveState(); });
+$("h3TiledDecode").addEventListener("change", e => { state.sampling.h3[roleOf(state.dir, "h3")].tiledDecode = e.target.checked; saveState(); });
+$("ltxVideoCfg").addEventListener("change", e => { state.sampling.ltx[roleOf(state.dir, "ltx")].videoCfg = Math.max(1, parseFloat(e.target.value) || 1); updateNegLtxHint(); saveState(); });
+$("ltxAudioCfg").addEventListener("change", e => { state.sampling.ltx[roleOf(state.dir, "ltx")].audioCfg = Math.max(1, parseFloat(e.target.value) || 1); updateNegLtxHint(); saveState(); });
 
 // --- UI: SPARSE (H3, por papel) ---
 function h3Sparse(){ return state.sampling.h3[roleOf(state.dir, "h3")].sparse; }
 function sliderRow(label, f, min, max, step, val, fmt){
   return `<div class="row slider-row"><label>${label}</label><input type="range" data-sp="${f}" min="${min}" max="${max}" step="${step}" value="${val}"><div class="slider-val" data-spv="${f}">${fmt(val)}</div></div>`;
 }
+const H3_SPARSE_BACKENDS = [
+  ["Kitchen INT8 64Q x 32KV (Quality)", "Kitchen INT8 64Q×32KV (calidad, recomendado 5070 Ti)"],
+  ["Kitchen INT8 64Q x 128KV (Faster)", "Kitchen INT8 64Q×128KV (rápido)"],
+  ["Kitchen INT8 64Q x 64KV (Quality)", "Kitchen INT8 64Q×64KV"],
+  ["auto", "Auto (fallback automático)"],
+];
 function renderSparse(){
   const sp = h3Sparse();
   $("h3Sparse").value = sp.mode;
@@ -429,29 +576,38 @@ function renderSparse(){
   } else if(sp.mode === "vsa"){
     html += sliderRow("keep_percent VSA", "vsaKeep", 1, 100, 0.5, sp.vsaKeep, pct);
   } else if(sp.mode === "h3sparse"){
-    html += sliderRow("video_budget", "budget", 0.01, 1, 0.01, sp.budget, f2);
+    const bOpts = H3_SPARSE_BACKENDS.map(([val, lbl]) => `<option value="${escapeHtml(val)}" ${(sp.h3Backend || "Kitchen INT8 64Q x 32KV (Quality)") === val ? "selected" : ""}>${escapeHtml(lbl)}</option>`).join("");
+    const hb = sp.headBudgets || "Calibrated";
+    html += `<div class="row"><label>Backend sparse</label><select data-sp="h3Backend">${bOpts}</select></div>`;
+    html += sliderRow("video_budget", "budget", 0.05, 1, 0.01, sp.budget, f2);
+    html += `<div class="two-col">
+      <div class="row"><label>Early steps <span class="hint">(rampa)</span></label><input type="number" data-sp="earlySteps" min="0" max="20" step="1" value="${sp.earlySteps ?? 2}"></div>
+      <div class="row"><label>Per-head budgets</label><select data-sp="headBudgets"><option value="Calibrated" ${hb === "Calibrated" ? "selected" : ""}>Calibrated (recomendado)</option><option value="Off" ${hb === "Off" ? "selected" : ""}>Off</option></select></div>
+    </div>`;
   }
   $("sparseParams").innerHTML = html;
   $("sparseParams").querySelectorAll("[data-sp]").forEach(inp => inp.addEventListener("input", () => {
     const f = inp.dataset.sp;
-    sp[f] = f === "minTokens" ? (parseInt(inp.value, 10) || 0) : parseFloat(inp.value);
+    if(f === "h3Backend" || f === "headBudgets") sp[f] = inp.value;
+    else sp[f] = (f === "minTokens" || f === "earlySteps") ? (parseInt(inp.value, 10) || 0) : parseFloat(inp.value);
     const v = $("sparseParams").querySelector(`[data-spv="${f}"]`);
     if(v) v.textContent = (f === "keep" || f === "vsaKeep") ? pct(sp[f]) : f2(sp[f]);
     saveState();
   }));
   const keep = fastH3TrainedKeep(state.models.h3.unet);
   $("h3MemOpt").checked = sp.memOpt;
-  $("h3MemMode").value = sp.memMode;
+  $("h3MemMode").value = sp.memMode || "Standard";
   $("h3MemModeRow").style.display = sp.memOpt ? "" : "none";
   const memSkipped = sp.memOpt && !memOptApplies(sp, state.models.h3.unet);
   $("sparseHint").textContent = [
     keep != null ? `Checkpoint FastH3: entrenado con VSA al ${keep}% (otros modos degradan el resultado).` : (sp.mode === "vsa" ? "VSA solo tiene sentido con checkpoints FastH3." : ""),
     sp.mode === "bsvsa" ? "VSA de ComfyUI: sin capas to_gate_compress solo corre la fase fina (lo que usa el workflow oficial de 10Eros Max, al 10%)." : "",
-    memSkipped ? "⚠️ Memory Optimization se omite: requiere H3 Sparse o atención densa, y no vale para FastH3." : "",
+    memSkipped ? "⚠️ Memory Optimization se omite con Block Sparse (usa H3 Sparse, VSA o atención densa)." : "",
   ].filter(Boolean).join(" ");
+  renderLoraHints();
 }
-// No probada con Block Sparse ni con VSA; con FastH3 rompe el sampler.
-function memOptApplies(sp, unet){ return sp.memOpt && (sp.mode === "h3sparse" || sp.mode === "none") && fastH3TrainedKeep(unet) == null; }
+// Block Sparse core usa su propio productor por chunks; H3-Optimizations compone con H3 Sparse, VSA (FastH3) y densa.
+function memOptApplies(sp){ return sp.memOpt && (sp.mode === "h3sparse" || sp.mode === "none" || sp.mode === "vsa"); }
 $("h3Sparse").addEventListener("change", (e) => { h3Sparse().mode = e.target.value; renderSparse(); saveState(); });
 $("h3MemOpt").addEventListener("change", (e) => { h3Sparse().memOpt = e.target.checked; renderSparse(); saveState(); });
 $("h3MemMode").addEventListener("change", (e) => { h3Sparse().memMode = e.target.value; saveState(); });
@@ -486,6 +642,7 @@ function renderDirection(){
   fillSelect($("latentUpscaler"), MODEL_LISTS.upscaler(d.p2), state.upscaler[state.dir]);
   renderUpscaleSharpness();
   renderSampling("ltx"); renderSampling("h3");
+  renderLoraHints();
   updateResHint();
 }
 function setDirection(dir){
@@ -535,6 +692,10 @@ function setRes(w, h){
 $("width").addEventListener("change", () => setRes(parseInt($("width").value, 10) || 768, state.height));
 $("height").addEventListener("change", () => setRes(state.width, parseInt($("height").value, 10) || 448));
 document.querySelectorAll("#resPresets [data-w]").forEach(b => b.addEventListener("click", () => setRes(+b.dataset.w, +b.dataset.h)));
+document.querySelectorAll("#framePresets [data-frames]").forEach(b => b.addEventListener("click", () => {
+  state.frames = parseInt(b.dataset.frames, 10) || 73;
+  $("frames").value = state.frames; updateResHint(); saveState();
+}));
 $("frames").addEventListener("change", () => {
   let f = Math.max(9, parseInt($("frames").value, 10) || 73);
   if(!isLtxFrames(f)){ f = Math.round((f - 1) / 8) * 8 + 1; log(`ℹ️ Fotogramas ajustados a ${f} (LTX necesita 8n+1).`, "l-info"); }
@@ -569,7 +730,13 @@ for(const [id, key] of [["promptLtx", "promptLtx"], ["promptH3", "promptH3"], ["
   $(id).addEventListener("input", () => { state[key] = $(id).value; saveState(); });
 }
 $("prompt").addEventListener("input", saveState);
-$("llmModel").addEventListener("change", () => { state.llm.model = $("llmModel").value; saveState(); });
+function updateLlmKeepAliveHint(){
+  const isCpp = ($("llmModel").value || "").startsWith("llamacpp:");
+  const el = $("llmKeepAliveHint");
+  el.style.display = isCpp ? "block" : "none";
+  el.textContent = isCpp ? "ℹ️ llama.cpp ignora keep_alive y mantiene el modelo en VRAM/RAM hasta detener el servidor." : "";
+}
+$("llmModel").addEventListener("change", () => { state.llm.model = $("llmModel").value; updateLlmKeepAliveHint(); saveState(); });
 $("llmUrl").addEventListener("change", () => { state.llm.url = $("llmUrl").value.trim(); saveState(); });
 $("llmTemp").addEventListener("input", () => { state.llm.temp = parseFloat($("llmTemp").value); $("llmTempVal").textContent = state.llm.temp.toFixed(2); saveState(); });
 $("llmCtx").addEventListener("change", () => { state.llm.ctx = parseInt($("llmCtx").value, 10) || 8192; saveState(); });
@@ -600,6 +767,7 @@ async function loadLlmModels(){
   }
   sel.value = saved || (sel.querySelector("optgroup option")?.value || "");
   state.llm.model = sel.value;
+  updateLlmKeepAliveHint();
 }
 // URL que usará el nodo OllamaConnectivityV2 (vista desde ComfyUI).
 function llmTarget(llm){
@@ -670,6 +838,7 @@ $("postFxGrainToggle").addEventListener("change", postSet(() => state.postfx.gra
 $("postFxGrainPower").addEventListener("input", postSet(() => state.postfx.grain.power = parseFloat($("postFxGrainPower").value)));
 $("savePass1").addEventListener("change", () => { state.savePass1 = $("savePass1").checked; saveState(); });
 $("pass1Only").addEventListener("change", () => { state.pass1Only = $("pass1Only").checked; updateResHint(); saveState(); });
+$("previewProfile").addEventListener("change", () => { state.previewProfile = $("previewProfile").value; saveState(); });
 $("filenamePrefix").addEventListener("change", () => { state.prefix = $("filenamePrefix").value.trim() || "video/LTXH3"; saveState(); });
 
 // --- IMAGEN DE INICIO (I2V) ---
@@ -859,18 +1028,30 @@ function pruneGraph(g, outputs){
   for(const id of Object.keys(g)) if(!keep.has(id)) delete g[id];
 }
 
-function applyModels(g, m, models, model){
+function applyModels(g, m, models, model, opts = {}){
   g[m.UNET].inputs.unet_name = models.unet;
   g[m.CLIP].inputs.clip_name = models.clip;
   g[m.VAE_V].inputs.vae_name = models.vaeV;
   g[m.VAE_A].inputs.vae_name = models.vaeA;
-  // Cadena de LoRAs reconstruida: UNet -> LoRA activas -> consumidor original.
+  // Cadena de LoRAs reconstruida: UNet -> [Atención densa] -> LoRA activas -> consumidor original.
   // H3 usa un único H3PowerLoraStack; LTX, la cadena estándar.
   m.LORAS.forEach(id => delete g[id]);
   let ref = [m.UNET, 0];
+  const attn = opts.attnBackend || "comfy kitchen attention";
+  if(attn && attn !== "default"){
+    const attnId = `${m.UNET}_attn`;
+    if(attn === "sageattn3"){
+      g[attnId] = { class_type: "PathchSageAttentionKJ", inputs: { model: ref, sage_attention: "sageattn3", allow_compile: false }, _meta: { title: "SageAttention 3 (Blackwell)" } };
+    } else {
+      g[attnId] = { class_type: "ModelAttentionBackend", inputs: { model: ref, attention: attn }, _meta: { title: `Attention Backend (${attn})` } };
+    }
+    ref = [attnId, 0];
+  }
   if(model === "h3"){
-    if(models.loras.some(l => l.on && l.lora)){
-      g[`${m.UNET}_lorastack`] = h3LoraStackNode(ref, models.loras);
+    const activeLoras = models.loras.filter(l => l.on && l.lora);
+    if(activeLoras.length){
+      const loraOpts = opts.forceMergeLoras ? { quantized_layers: "merge" } : null;
+      g[`${m.UNET}_lorastack`] = h3LoraStackNode(ref, activeLoras, "H3 Power LoRA Stack", loraOpts);
       ref = [`${m.UNET}_lorastack`, 0];
     }
     g[m.LORA_SINK[0]].inputs[m.LORA_SINK[1]] = ref;
@@ -900,16 +1081,27 @@ function applySparse(g, m, sp){
   } else if(sp.mode === "vsa"){
     g[m.SPARSE] = { class_type: "H3VSAAttention", inputs: {
       model: base, keep_percent: sp.vsaKeep, dense_first_steps: 0, dense_layers: "",
-      backend: "Auto", memory_mode: "Standard", verbose: false,
+      backend: "Auto", memory_mode: sp.memOpt ? (sp.memMode || "Standard") : "Standard", verbose: false,
     }, _meta: { title: `H3 VSA (${sp.vsaKeep}%)` } };
   } else if(sp.mode === "h3sparse"){
-    g[m.SPARSE] = { class_type: "H3SparseAttention", inputs: { model: base, video_budget: sp.budget, denser_early_late_steps: true }, _meta: { title: "H3 Sparse Attention" } };
+    g[m.SPARSE] = { class_type: "H3SparseAttentionAdvanced", inputs: {
+      model: base,
+      video_budget: sp.budget,
+      early_steps: sp.earlySteps ?? 2,
+      early_kv: sp.earlyKv ?? 0.6833,
+      late_steps: 0,
+      late_kv: 0.6833,
+      backend: sp.h3Backend || "Kitchen INT8 64Q x 32KV (Quality)",
+      early_schedule: "Ramp",
+      video_token_order: "1x8x8",
+      head_budgets: sp.headBudgets || "Calibrated",
+    }, _meta: { title: "H3 Sparse Attention Advanced" } };
   }
   let out = sp.mode === "none" ? base : [m.SPARSE, 0];
-  if(memOptApplies(sp, g[m.UNET].inputs.unet_name)){
+  if(memOptApplies(sp)){
     g.h3_memopt = { class_type: "H3MemoryOptimization", inputs: {
       model: out, fused_qkv: "auto", mlp_memory: "auto", chunk_rows: 4096, preserve_precision: true,
-      precision_mode: "Auto", qkv_streaming_mode: "Auto", embedding_memory_mode: "Auto", kitchen_v_memory_mode: sp.memMode,
+      precision_mode: "Auto", qkv_streaming_mode: "Auto", embedding_memory_mode: "Auto", kitchen_v_memory_mode: sp.memMode || "Standard",
     }, _meta: { title: "H3 Memory Optimization" } };
     out = ["h3_memopt", 0];
   }
@@ -917,12 +1109,12 @@ function applySparse(g, m, sp){
 }
 
 // VAEDecodeTiled trocea en el tiempo y deja un salto en cada unión; LTXVTiledVAEDecode solo
-// trocea en el espacio. Baldosas según la estimación de ComfyUI: 1700 × 512 × 2 B por celda latente.
+// trocea en el espacio. Baldosas según la estimación de ComfyUI (techo 10 GB seguro en 16 GB VRAM).
 function fullTemporalDecode(g, id, w, h, frames){
   const cells = Math.floor((frames - 1) / 8) + 1, overlap = 2;
   const side = (n, tiles) => Math.floor((n / 32 + (tiles - 1) * overlap) / tiles);
   let ht = 1, vt = 1;
-  while(1700 * 1024 * cells * side(w, ht) * side(h, vt) > 12e9 && (ht < 6 || vt < 6)){
+  while(1700 * 1024 * cells * side(w, ht) * side(h, vt) > 10e9 && (ht < 6 || vt < 6)){
     if(vt >= 6 || (ht < 6 && side(w, ht) >= side(h, vt))) ht++; else vt++;
   }
   const { vae, samples } = g[id].inputs;
@@ -1042,22 +1234,45 @@ function buildGraph(job){
   const W2 = nearest32(W * job.upscaleBy), H2 = nearest32(Hh * job.upscaleBy);
   const pass1Only = job.pass1Only;
 
-  applyModels(g, L, job.models.ltx, "ltx");
-  applyModels(g, H, job.models.h3, "h3");
-  applySparse(g, H, job.sampling.h3[roleOf(job.dir, "h3")].sparse);
+  const ltxSmp = job.sampling.ltx[roleOf(job.dir, "ltx")];
+  const h3Smp = job.sampling.h3[roleOf(job.dir, "h3")];
+  const h3Sp = h3Smp.sparse;
+  const forceMergeLoras = (h3Sp.mode === "h3sparse" || memOptApplies(h3Sp)) && job.models.h3.loras.some(l => l.on && l.lora);
+
+  applyModels(g, L, job.models.ltx, "ltx", { attnBackend: ltxSmp.attnBackend });
+  applyModels(g, H, job.models.h3, "h3", { attnBackend: h3Smp.attnBackend, forceMergeLoras });
+  applySparse(g, H, h3Sp);
   for(const model of ["ltx", "h3"]) applySampling(g, d[model], model, job.sampling[model][roleOf(job.dir, model)]);
+  // Con CFG 1.0 (destilado), BasicGuider + desvío de negative en LTXVConditioning evitan ejecutar Gemma-4 en el prompt negativo.
+  const vCfg = ltxSmp.videoCfg ?? 1.0, aCfg = ltxSmp.audioCfg ?? 1.0;
+  const condId = L.POS === "7" ? "9" : "29";
+  if(Math.abs(vCfg - 1.0) < 1e-4 && Math.abs(aCfg - 1.0) < 1e-4){
+    if(g[condId]?.inputs) g[condId].inputs.negative = [L.POS, 0];
+    g[L.GUIDER] = { class_type: "BasicGuider", inputs: { model: g[L.GUIDER].inputs.model, conditioning: [condId, 0] }, _meta: { title: "LTX Basic Guider (CFG 1.0)" } };
+  } else {
+    g[L.GUIDER].inputs.video_cfg = vCfg;
+    g[L.GUIDER].inputs.audio_cfg = aCfg;
+  }
   const audioOut = applyExternalAudio(g, d, job);
   if(job.dir === "h3_ltx") fullTemporalDecode(g, d.DEC_V, W2, H2, job.frames);
+  else fullTemporalDecode(g, d.P1_DEC_V, W, Hh, job.frames);
+  if(h3Smp.tiledDecode){
+    const h3DecId = job.dir === "ltx_h3" ? d.DEC_V : d.P1_DEC_V;
+    if(g[h3DecId]){
+      g[h3DecId] = { class_type: "VAEDecodeTiled", inputs: { samples: g[h3DecId].inputs.samples, vae: g[h3DecId].inputs.vae, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 }, _meta: { title: "Decode H3 por tiles" } };
+    }
+  }
   // Preview animado (KJNodes) en ambos pases: sin él ComfyUI manda un frame
   // estático. H3 usa el TAE 2D de kijai con "TAESD"/"Auto"; LTX siempre L2RGB.
   // No usar preview_method="taesd": crashea con taeh3.
   if(getPreviewMethod() !== "none"){
     const taeH3 = h3PreviewTinyVae();
+    const lightPrev = job.previewProfile !== "full";
     for(const model of [p1, ...(pass1Only ? [] : [p2])]){
       const guider = g[d[model].GUIDER].inputs, id = `preview_${model}`;
       g[id] = { class_type: "ModelPreviewOverrideKJ", inputs: {
-        model: guider.model, max_resolution: 768, jpeg_quality: 80, suppress_default_preview: true,
-        preview_frames: 32, preview_fps: 6, tiny_vae: model === "h3" ? taeH3 : "none",
+        model: guider.model, max_resolution: lightPrev ? 512 : 768, jpeg_quality: 80, suppress_default_preview: true,
+        preview_frames: lightPrev ? 16 : 32, preview_fps: 6, tiny_vae: model === "h3" ? taeH3 : "none",
       }, _meta: { title: `Preview animado ${MODEL_LABEL[model]}` } };
       guider.model = [id, 0];
     }
@@ -1075,7 +1290,7 @@ function buildGraph(job){
       g["22"].inputs.video_latent = g[d.UPS].inputs.samples;
     } else if(W2 !== W * 2 || H2 !== Hh * 2){
       // LatentUpscale divide entre 8 y el latente LTX es 1/32: se le pasa el tamaño final / 4.
-      g.ups_resize = { class_type: "LatentUpscale", inputs: { samples: [d.UPS, 0], upscale_method: "bilinear", width: W2 / 4, height: H2 / 4, crop: "disabled" }, _meta: { title: "Latente LTX → escala final" } };
+      g.ups_resize = { class_type: "LatentUpscale", inputs: { samples: [d.UPS, 0], upscale_method: "bislerp", width: W2 / 4, height: H2 / 4, crop: "disabled" }, _meta: { title: "Latente LTX → escala final" } };
       g["22"].inputs.video_latent = ["ups_resize", 0];
     }
   }
@@ -1205,6 +1420,26 @@ function stateFromGraph(wf){
     const smp = s.sampling[model][roleOf(dir, model)];
     if(str(wf[m.SAMPLER_SEL]?.inputs?.sampler_name)) smp.sampler = wf[m.SAMPLER_SEL].inputs.sampler_name;
     if(str(wf[m.SIGMAS]?.inputs?.sigmas)){ smp.mode = "manual"; smp.sigmas = wf[m.SIGMAS].inputs.sigmas; }
+    const attnNode = wf[`${m.UNET}_attn`];
+    if(attnNode?.class_type === "ModelAttentionBackend" && str(attnNode.inputs?.attention)) smp.attnBackend = attnNode.inputs.attention;
+    else if(attnNode?.class_type === "PathchSageAttentionKJ") smp.attnBackend = attnNode.inputs?.sage_attention || "sageattn3";
+    if(model === "ltx" && wf[m.GUIDER]){
+      if(wf[m.GUIDER].class_type === "BasicGuider"){ smp.videoCfg = 1.0; smp.audioCfg = 1.0; }
+      else if(typeof wf[m.GUIDER].inputs?.video_cfg === "number"){
+        smp.videoCfg = wf[m.GUIDER].inputs.video_cfg;
+        smp.audioCfg = wf[m.GUIDER].inputs.audio_cfg ?? smp.videoCfg;
+      }
+    }
+    if(model === "h3" && wf[m.SPARSE]){
+      const spNode = wf[m.SPARSE];
+      if(spNode.class_type === "H3SparseAttentionAdvanced"){
+        smp.sparse.mode = "h3sparse";
+        if(typeof spNode.inputs?.video_budget === "number") smp.sparse.budget = spNode.inputs.video_budget;
+        if(str(spNode.inputs?.backend)) smp.sparse.h3Backend = spNode.inputs.backend;
+        if(typeof spNode.inputs?.early_steps === "number") smp.sparse.earlySteps = spNode.inputs.early_steps;
+        if(str(spNode.inputs?.head_budgets)) smp.sparse.headBudgets = spNode.inputs.head_budgets;
+      }
+    }
   }
   const latent = dir === "ltx_h3" ? wf["10"] : wf["8"];
   if(latent?.inputs){ s.width = latent.inputs.width; s.height = latent.inputs.height; }
@@ -1232,10 +1467,7 @@ async function applyWorkflow(wf){
 
 // Mismo criterio que el resto de UIs: el JSON "prompt" incrustado en el MP4. Se
 // decodifica por bloques hasta cerrar el objeto (sin convertir el vídeo entero a texto).
-async function extractWorkflowFromMP4(url){
-  const r = await fetch(url);
-  if(!r.ok) throw new Error("HTTP " + r.status);
-  const bytes = new Uint8Array(await r.arrayBuffer());
+function parseWorkflowFromBytes(bytes){
   const marker = new TextEncoder().encode('"prompt": {');
   let start = -1;
   outer: for(let i = 0; i <= bytes.length - marker.length; i++){
@@ -1278,6 +1510,31 @@ async function extractWorkflowFromMP4(url){
   return null;
 }
 
+async function extractWorkflowFromMP4(url){
+  const CHUNK = 524288;
+  try {
+    const rHead = await fetch(url, { headers: { Range: `bytes=0-${CHUNK - 1}` } });
+    if(rHead.ok){
+      const headBytes = new Uint8Array(await rHead.arrayBuffer());
+      const wfHead = parseWorkflowFromBytes(headBytes);
+      if(wfHead || rHead.status !== 206) return wfHead;
+      const cr = rHead.headers.get("Content-Range") || "";
+      const total = parseInt(cr.split("/")[1] || "0", 10);
+      if(total > CHUNK){
+        const tailStart = Math.max(0, total - CHUNK);
+        const rTail = await fetch(url, { headers: { Range: `bytes=${tailStart}-${total - 1}` } });
+        if(rTail.ok){
+          const wfTail = parseWorkflowFromBytes(new Uint8Array(await rTail.arrayBuffer()));
+          if(wfTail) return wfTail;
+        }
+      }
+    }
+  } catch(_){}
+  const r = await fetch(url);
+  if(!r.ok) throw new Error("HTTP " + r.status);
+  return parseWorkflowFromBytes(new Uint8Array(await r.arrayBuffer()));
+}
+
 // --- RENDER GENERAL ---
 function renderAll(){
   $("width").value = state.width; $("height").value = state.height;
@@ -1301,9 +1558,11 @@ function renderAll(){
   $("evolveAuto").checked = state.evolveAuto;
   renderAudio();
   $("savePass1").checked = state.savePass1; $("pass1Only").checked = state.pass1Only;
+  $("previewProfile").value = state.previewProfile || "light";
   $("filenamePrefix").value = state.prefix;
   renderPost();
   renderDirection();
+  updateLlmKeepAliveHint();
 }
 
 // --- COLA DE TRABAJOS ---
@@ -1334,6 +1593,27 @@ function snapshotJob(){
 }
 function validateJob(job){
   if(job.onDemand) return true;
+  const activeModels = job.pass1Only ? [DIRS[job.dir].p1] : ["ltx", "h3"];
+  for(const m of activeModels){
+    const mm = job.models[m];
+    const checks = [
+      ["UNet", mm.unet, AVAILABLE_UNETS],
+      ["Text encoder", mm.clip, AVAILABLE_CLIPS],
+      ["VAE vídeo", mm.vaeV, AVAILABLE_VAES],
+      ["VAE audio", mm.vaeA, AVAILABLE_VAES],
+    ];
+    for(const [lbl, val, list] of checks){
+      if(list?.length && val && !list.includes(val)){
+        log(`⚠️ ${MODEL_LABEL[m]} · ${lbl} no encontrado en disco: ${val}`, "l-err");
+        return false;
+      }
+    }
+    const missLora = (mm.loras || []).find(l => l.on && l.lora && AVAILABLE_LORAS?.length && !AVAILABLE_LORAS.includes(l.lora));
+    if(missLora){
+      log(`⚠️ ${MODEL_LABEL[m]} · LoRA activa no encontrada en disco: ${missLora.lora}`, "l-err");
+      return false;
+    }
+  }
   if(job.audio.mode === "lock" && !job.audio.guide){ log("⚠️ El bloqueo de audio necesita una pista guía.", "l-err"); return false; }
   if(job.audio.mode === "final" && !job.audio.guide && !job.audio.music){ log("⚠️ Carga una pista de audio o desactiva el audio externo.", "l-err"); return false; }
   if(job.audio.mode !== "none" && [job.audio.guide, job.audio.music].some(t => t && t.end && t.end <= (t.start || 0))){ log("⚠️ En el audio, el fin debe ser mayor que el inicio.", "l-err"); return false; }
@@ -1802,12 +2082,14 @@ $("btnSaveFrame1").addEventListener("click", () => {
 });
 
 // --- HISTORIAL ---
+let _historyObserver = null;
 makeCollapsible("videoHistoryToggle", "videoHistoryBody", () => loadVideoHistory());
 $("btnRefreshVideoHistory").addEventListener("click", (e) => { e.stopPropagation(); loadVideoHistory(); });
 async function loadVideoHistory(){
   const status = $("videoHistoryStatus"), grid = $("videoHistoryGrid");
   status.textContent = "Cargando...";
   grid.innerHTML = "";
+  if(_historyObserver){ _historyObserver.disconnect(); _historyObserver = null; }
   syncHistoryTimings();
   try {
     const r = await fetch("/api/ltxh3_list");
@@ -1815,6 +2097,19 @@ async function loadVideoHistory(){
     const items = (await r.json()).items || [];
     if(!items.length){ status.textContent = "No hay vídeos LTXH3 en el historial."; return; }
     let visible = Math.min(30, items.length);
+    const setupLazy = () => {
+      if(_historyObserver) _historyObserver.disconnect();
+      if(typeof IntersectionObserver === "undefined") return;
+      _historyObserver = new IntersectionObserver((entries, obs) => {
+        for(const ent of entries){
+          if(!ent.isIntersecting) continue;
+          const v = ent.target;
+          if(v.preload === "none") v.preload = "metadata";
+          obs.unobserve(v);
+        }
+      }, { rootMargin: "200px" });
+      grid.querySelectorAll('video[data-lazy-video="true"]').forEach(v => _historyObserver.observe(v));
+    };
     const render = () => {
       grid.innerHTML = "";
       for(const item of items.slice(0, visible)){
@@ -1823,7 +2118,7 @@ async function loadVideoHistory(){
         card.dataset.filename = item.filename; card.dataset.subfolder = item.subfolder; card.dataset.type = item.type;
         const date = new Date(item.mtime * 1000).toLocaleString("es-ES", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
         const timing = getVideoTiming(item.filename);
-        card.innerHTML = `<video src="${mediaViewUrl(item, { anchor: "#t=0.001" })}" crossorigin="anonymous" controls muted preload="metadata" playsinline></video>
+        card.innerHTML = `<video src="${mediaViewUrl(item, { anchor: "#t=0.001" })}" crossorigin="anonymous" controls muted preload="none" data-lazy-video="true" playsinline></video>
           <div class="variant-info"><span style="font-size:10px;color:var(--muted-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;" title="${escapeHtml(item.filename)}">${escapeHtml(item.filename)}</span>
           <span class="variant-icons"><button class="variant-meta-btn" data-action="workflow" title="Restaurar parámetros">📋</button><button class="variant-del-btn" data-action="delete" title="Eliminar">×</button></span></div>
           <div style="padding:2px 8px 6px;font-size:9px;color:var(--muted-2);font-family:var(--mono);">${date}${timing ? " · ⏱ " + escapeHtml(timing) : ""}</div>`;
@@ -1856,6 +2151,7 @@ async function loadVideoHistory(){
         grid.appendChild(more);
       }
       status.textContent = `${items.length} vídeos (${Math.min(visible, items.length)} mostrados).`;
+      setupLazy();
     };
     render();
   } catch(err){ status.textContent = "Error: " + err.message; }
@@ -1867,4 +2163,4 @@ renderAll();
 restoreInputImage();
 loadSamplerLists();
 loadLlmModels().then(() => saveState());
-setInterval(updateQueueUI, 3000);
+setInterval(() => { if(!document.hidden) updateQueueUI(); }, 3000);
