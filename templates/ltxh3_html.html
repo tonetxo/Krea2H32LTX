@@ -139,8 +139,11 @@
           <button type="button" class="ghost btn-mini" data-frames="241" title="10.0 s (H3 ajusta a 243f)">241f (10s)</button>
           <button type="button" class="ghost btn-mini" data-frames="289" title="12.0 s (H3 ajusta a 294f)">289f (12s)</button>
           <button type="button" class="ghost btn-mini" data-frames="345" title="Exacto en LTX y H3 (14.4 s)">345f (14.4s ✓)</button>
+          <button type="button" class="ghost btn-mini" data-frames="481" title="Exacto en LTX y H3 (20.0 s · activa ajuste dinámico para 16 GB)">481f (20s ✓)</button>
         </div>
         <div class="hint" id="framesHint" style="font-size:10.5px;"></div>
+        <label class="row" style="align-items:center;gap:6px;font-size:11px;margin:6px 0 2px;"><input type="checkbox" id="autoTune" checked style="width:auto;margin:0;"> Auto-ajustar parámetros a 16 GB según resolución y duración</label>
+        <div class="hint" id="autoTuneHint" style="font-size:10px;"></div>
       </div>
 
       <div class="panel"><h2>Semilla</h2><div class="seed-toggle"><div class="seg on" id="segRandom">Aleatoria</div><div class="seg" id="segFixed">Fija</div></div><input type="number" id="seedVal" value="42" step="1" disabled><div class="hint" style="font-size:10px;margin-top:4px;">El refinado usa semilla + 1.</div></div>

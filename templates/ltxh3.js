@@ -194,6 +194,7 @@ function defaultState(){
     audio: { mode: "none", guide: null, music: null, musicDb: -12 },
     savePass1: false, pass1Only: false,
     previewProfile: "light",
+    autoTune: true,
     i2v: { strength: 1.0, fitRes: true, llmImage: true },
     rife: { enabled: false, engine: "rtx", multiplier: 2, model: "rife_v4.26.safetensors" },
     rtx: { enabled: false, engine: "rtx", quality: "HIGHBITRATE_ULTRA", scale: 2, detail: 1.0 },
@@ -478,6 +479,7 @@ const SIGMA_PRESETS = {
     p2: [
       { label: "4p refinado", sampler: "euler", sigmas: "0.9035, 0.8000, 0.6316, 0.3158, 0.0000" },
       { label: "4p (res_multistep)", sampler: "res_multistep", sigmas: "0.9035, 0.8000, 0.6316, 0.3158, 0.0000" },
+      { label: "3p largo (0.80)", sampler: "euler", sigmas: "0.8000, 0.6316, 0.3158, 0.0000" },
       { label: "3p rápido", sampler: "euler", sigmas: "0.8500, 0.6316, 0.3158, 0.0000" },
     ],
   },
@@ -649,6 +651,7 @@ function setDirection(dir){
   if(dir === state.dir) return;
   state.dir = dir;
   renderDirection();
+  applyDynamicTuning({ allowScaleAdjust: true });
   saveState();
   log(`⇄ Dirección: ${MODEL_LABEL[DIRS[dir].p1]} → ${MODEL_LABEL[DIRS[dir].p2]}.`, "l-ok");
 }
@@ -662,12 +665,140 @@ function renderUpscaleSharpness(){
 }
 $("latentUpscaler").addEventListener("change", e => { state.upscaler[state.dir] = e.target.value; renderUpscaleSharpness(); saveState(); });
 $("upscaleSharp").addEventListener("input", e => { state.upscaleSharpness = parseInt(e.target.value, 10); $("upscaleSharpVal").textContent = state.upscaleSharpness; saveState(); });
-$("upscaleBy").addEventListener("input", () => { state.upscaleBy = parseFloat($("upscaleBy").value); $("upscaleByVal").textContent = state.upscaleBy.toFixed(2) + "x"; updateResHint(); saveState(); });
+$("upscaleBy").addEventListener("input", () => {
+  _autoClampedScale = false;
+  state.upscaleBy = parseFloat($("upscaleBy").value);
+  $("upscaleByVal").textContent = state.upscaleBy.toFixed(2) + "x";
+  applyDynamicTuning({ allowScaleAdjust: false, silent: true });
+  saveState();
+});
 
-// --- UI: RESOLUCIÓN, FRAMES, SEMILLA ---
+// --- UI: RESOLUCIÓN, FRAMES, AUTO-AJUSTE 16 GB, SEMILLA ---
 const nearest32 = v => Math.max(256, Math.round(v / 32) * 32);
 function isLtxFrames(n){ return n >= 9 && (n - 1) % 8 === 0; }
 function isH3Frames(n){ return n >= 5 && (n - 5) % 17 === 0; }
+function alignH3Frames(n){
+  let f = Math.max(5, Math.round(n));
+  while((f - 5) % 17 !== 0) f++;
+  return f;
+}
+function h3TokenStats(w, h, upscaleBy, frames, dir){
+  const w2 = nearest32(w * upscaleBy), h2 = nearest32(h * upscaleBy);
+  const h3W = dir === "ltx_h3" ? w2 : w, h3H = dir === "ltx_h3" ? h2 : h;
+  const h3F = alignH3Frames(frames);
+  const latT = h3F <= 5 ? 2 : Math.floor((h3F - 5) / 17) * 5 + 2;
+  const tokens = latT * Math.floor(h3W / 32) * Math.floor(h3H / 32);
+  const tier = tokens < 60000 ? "Ligero" : tokens < 105000 ? "Medio" : tokens < 155000 ? "Alto" : "Extremo";
+  return { w2, h2, h3W, h3H, h3F, latT, tokens, tier };
+}
+
+const H3_P2_STD_SIGMAS = "0.9035, 0.8000, 0.6316, 0.3158, 0.0000";
+const H3_P2_LONG_SIGMAS = "0.8000, 0.6316, 0.3158, 0.0000";
+let _autoClampedScale = false;
+
+function renderAutoTuneHint(){
+  const st = h3TokenStats(state.width, state.height, state.upscaleBy, state.frames, state.dir);
+  const k = Math.round(st.tokens / 1000);
+  if(state.pass1Only && state.dir === "ltx_h3"){
+    $("autoTuneHint").textContent = "Solo pase 1 (LTX): H3 no se ejecuta.";
+    return;
+  }
+  const h3Smp = state.sampling.h3[roleOf(state.dir, "h3")];
+  const sp = h3Smp.sparse;
+  const parts = [`H3: ~${k}k tokens (${st.tier}, ${st.h3W}×${st.h3H}·${st.h3F}f)`];
+  if(!state.autoTune){
+    parts.push("auto-ajuste desactivado");
+  } else {
+    const spDesc = sp.mode === "sol-attn" ? `tau ${Number(sp.tau).toFixed(2)}`
+      : (sp.mode === "h3sparse" ? `budget ${Math.round(sp.budget * 100)}%` : sp.mode);
+    parts.push(spDesc);
+    if(sp.memOpt) parts.push(`MemOpt (${sp.memMode === "Lower VRAM (slower)" ? "Lower VRAM" : "Standard"})`);
+    if(h3Smp.tiledDecode) parts.push("decode tiled");
+  }
+  $("autoTuneHint").textContent = parts.join(" · ");
+}
+
+function applyDynamicTuning({ allowScaleAdjust = false, silent = false } = {}){
+  if(!state.autoTune){ renderAutoTuneHint(); return; }
+  const changes = [];
+  if(allowScaleAdjust && state.dir === "ltx_h3" && !state.pass1Only){
+    const cur = h3TokenStats(state.width, state.height, state.upscaleBy, state.frames, state.dir);
+    if(cur.tokens > 155000 && state.upscaleBy > 1.25){
+      let best = 1.25;
+      for(let s = Math.round(state.upscaleBy * 20) / 20; s >= 1.25; s = Math.round((s - 0.05) * 20) / 20){
+        if(h3TokenStats(state.width, state.height, s, state.frames, state.dir).tokens <= 140000){ best = s; break; }
+      }
+      if(best < state.upscaleBy){
+        state.upscaleBy = best;
+        _autoClampedScale = true;
+        $("upscaleBy").value = best;
+        $("upscaleByVal").textContent = best.toFixed(2) + "x";
+        changes.push(`escala ${best.toFixed(2)}x`);
+      }
+    } else if(_autoClampedScale && state.upscaleBy < 2.0){
+      if(h3TokenStats(state.width, state.height, 2.0, state.frames, state.dir).tokens <= 140000){
+        state.upscaleBy = 2.0;
+        _autoClampedScale = false;
+        $("upscaleBy").value = 2.0;
+        $("upscaleByVal").textContent = "2.00x";
+        changes.push("escala 2.00x");
+      }
+    }
+  }
+
+  const st = h3TokenStats(state.width, state.height, state.upscaleBy, state.frames, state.dir);
+  const h3Smp = state.sampling.h3[roleOf(state.dir, "h3")];
+  const sp = h3Smp.sparse;
+  const prevSummary = `${sp.tau}|${sp.budget}|${sp.memOpt}|${sp.memMode}|${h3Smp.tiledDecode}|${h3Smp.sigmas}|${state.previewProfile}`;
+
+  if(st.tokens < 60000){
+    sp.memOpt = false; sp.memMode = "Standard"; h3Smp.tiledDecode = false;
+    if(sp.mode === "sol-attn") sp.tau = 1.3;
+    if(sp.mode === "h3sparse") sp.budget = 0.30;
+  } else if(st.tokens < 105000){
+    h3Smp.tiledDecode = (st.h3F >= 209 && st.h3W * st.h3H >= 1536 * 896);
+    if(memOptApplies({ ...sp, memOpt: true })){ sp.memOpt = true; sp.memMode = "Standard"; }
+    if(sp.mode === "sol-attn") sp.tau = 1.45;
+    if(sp.mode === "h3sparse") sp.budget = 0.25;
+  } else if(st.tokens < 155000){
+    h3Smp.tiledDecode = true;
+    state.previewProfile = "light";
+    if(memOptApplies({ ...sp, memOpt: true })){
+      sp.memOpt = true;
+      sp.memMode = st.tokens > 130000 ? "Lower VRAM (slower)" : "Standard";
+    }
+    if(sp.mode === "sol-attn") sp.tau = 1.60;
+    if(sp.mode === "h3sparse") sp.budget = 0.20;
+  } else {
+    h3Smp.tiledDecode = true;
+    state.previewProfile = "light";
+    if(memOptApplies({ ...sp, memOpt: true })){ sp.memOpt = true; sp.memMode = "Lower VRAM (slower)"; }
+    if(sp.mode === "sol-attn") sp.tau = 1.75;
+    if(sp.mode === "h3sparse") sp.budget = 0.15;
+  }
+
+  // En clips > 345f (p. ej. 481f), bajar sigma inicial de H3 en LTX->H3 para evitar deriva RoPE.
+  if(state.dir === "ltx_h3" && h3Smp.mode === "manual"){
+    const curSig = (h3Smp.sigmas || "").trim();
+    if(state.frames > 345 && curSig === H3_P2_STD_SIGMAS){
+      h3Smp.sigmas = H3_P2_LONG_SIGMAS;
+      changes.push("sigmas H3 0.80 (coherencia >15s)");
+    } else if(state.frames <= 345 && curSig === H3_P2_LONG_SIGMAS){
+      h3Smp.sigmas = H3_P2_STD_SIGMAS;
+      changes.push("sigmas H3 estándar");
+    }
+  }
+
+  $("previewProfile").value = state.previewProfile || "light";
+  renderSampling("h3");
+  updateResHint();
+
+  const nextSummary = `${sp.tau}|${sp.budget}|${sp.memOpt}|${sp.memMode}|${h3Smp.tiledDecode}|${h3Smp.sigmas}|${state.previewProfile}`;
+  if(!silent && (changes.length || prevSummary !== nextSummary)){
+    log(`⚙️ Auto-ajuste 16 GB (${st.tier}, ~${Math.round(st.tokens / 1000)}k tokens H3): ${changes.length ? changes.join(", ") + " · " : ""}${h3Smp.tiledDecode ? "decode tiled, " : ""}${sp.mode === "sol-attn" ? `tau ${sp.tau.toFixed(2)}` : sp.mode}${sp.memOpt ? `, MemOpt ${sp.memMode}` : ""}.`, "l-info");
+  }
+}
+
 function updateResHint(){
   const w = state.width, h = state.height;
   const w2 = nearest32(w * state.upscaleBy), h2 = nearest32(h * state.upscaleBy);
@@ -681,25 +812,33 @@ function updateResHint(){
   const f = state.frames, fps = state.rife.enabled ? FPS * state.rife.multiplier : FPS;
   const notes = [];
   if(!isLtxFrames(f)) notes.push("⚠️ LTX necesita 8n+1");
-  if(!isH3Frames(f)) notes.push("H3 lo ajusta a 17k+5 (válidos para ambos: 73, 209, 345)");
+  if(!isH3Frames(f)) notes.push("H3 lo ajusta a 17k+5 (válidos para ambos: 73, 209, 345, 481)");
   $("framesHint").textContent = `${(f / FPS).toFixed(2)} s a ${FPS} fps${state.rife.enabled ? ` · ${fps} fps tras interpolar` : ""}${notes.length ? " · " + notes.join(" · ") : ""}`;
+  renderAutoTuneHint();
 }
 function setRes(w, h){
   state.width = nearest32(w); state.height = nearest32(h);
   $("width").value = state.width; $("height").value = state.height;
-  updateResHint(); saveState();
+  applyDynamicTuning({ allowScaleAdjust: true });
+  saveState();
 }
 $("width").addEventListener("change", () => setRes(parseInt($("width").value, 10) || 768, state.height));
 $("height").addEventListener("change", () => setRes(state.width, parseInt($("height").value, 10) || 448));
 document.querySelectorAll("#resPresets [data-w]").forEach(b => b.addEventListener("click", () => setRes(+b.dataset.w, +b.dataset.h)));
 document.querySelectorAll("#framePresets [data-frames]").forEach(b => b.addEventListener("click", () => {
   state.frames = parseInt(b.dataset.frames, 10) || 73;
-  $("frames").value = state.frames; updateResHint(); saveState();
+  $("frames").value = state.frames; applyDynamicTuning({ allowScaleAdjust: true }); saveState();
 }));
 $("frames").addEventListener("change", () => {
   let f = Math.max(9, parseInt($("frames").value, 10) || 73);
   if(!isLtxFrames(f)){ f = Math.round((f - 1) / 8) * 8 + 1; log(`ℹ️ Fotogramas ajustados a ${f} (LTX necesita 8n+1).`, "l-info"); }
-  state.frames = f; $("frames").value = f; updateResHint(); saveState();
+  state.frames = f; $("frames").value = f; applyDynamicTuning({ allowScaleAdjust: true }); saveState();
+});
+$("autoTune").addEventListener("change", () => {
+  state.autoTune = $("autoTune").checked;
+  if(state.autoTune) applyDynamicTuning({ allowScaleAdjust: true });
+  else renderAutoTuneHint();
+  saveState();
 });
 $("batchSize").addEventListener("change", () => { state.batch = Math.max(1, parseInt($("batchSize").value, 10) || 1); saveState(); });
 function setSeedMode(mode){
@@ -837,7 +976,7 @@ $("postFxVigIntensity").addEventListener("input", postSet(() => state.postfx.vig
 $("postFxGrainToggle").addEventListener("change", postSet(() => state.postfx.grain.enabled = $("postFxGrainToggle").checked));
 $("postFxGrainPower").addEventListener("input", postSet(() => state.postfx.grain.power = parseFloat($("postFxGrainPower").value)));
 $("savePass1").addEventListener("change", () => { state.savePass1 = $("savePass1").checked; saveState(); });
-$("pass1Only").addEventListener("change", () => { state.pass1Only = $("pass1Only").checked; updateResHint(); saveState(); });
+$("pass1Only").addEventListener("change", () => { state.pass1Only = $("pass1Only").checked; applyDynamicTuning({ allowScaleAdjust: !state.pass1Only, silent: true }); saveState(); });
 $("previewProfile").addEventListener("change", () => { state.previewProfile = $("previewProfile").value; saveState(); });
 $("filenamePrefix").addEventListener("change", () => { state.prefix = $("filenamePrefix").value.trim() || "video/LTXH3"; saveState(); });
 
@@ -1559,6 +1698,7 @@ function renderAll(){
   renderAudio();
   $("savePass1").checked = state.savePass1; $("pass1Only").checked = state.pass1Only;
   $("previewProfile").value = state.previewProfile || "light";
+  $("autoTune").checked = state.autoTune !== false;
   $("filenamePrefix").value = state.prefix;
   renderPost();
   renderDirection();
