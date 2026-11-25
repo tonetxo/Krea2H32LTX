@@ -146,6 +146,7 @@ function samplingFromGraph(dir, model){
       minTokens: sp.min_tokens ?? 12288,
       memOpt: false,
       memMode: "Standard",
+      aimdoResidency: "stock",
     };
   }
   return s;
@@ -600,6 +601,7 @@ function renderSparse(){
   $("h3MemOpt").checked = sp.memOpt;
   $("h3MemMode").value = sp.memMode || "Standard";
   $("h3MemModeRow").style.display = sp.memOpt ? "" : "none";
+  $("h3AimdoResidency").value = sp.aimdoResidency || "stock";
   const memSkipped = sp.memOpt && !memOptApplies(sp, state.models.h3.unet);
   $("sparseHint").textContent = [
     keep != null ? `Checkpoint FastH3: entrenado con VSA al ${keep}% (otros modos degradan el resultado).` : (sp.mode === "vsa" ? "VSA solo tiene sentido con checkpoints FastH3." : ""),
@@ -610,9 +612,14 @@ function renderSparse(){
 }
 // Block Sparse core usa su propio productor por chunks; H3-Optimizations compone con H3 Sparse, VSA (FastH3) y densa.
 function memOptApplies(sp){ return sp.memOpt && (sp.mode === "h3sparse" || sp.mode === "none" || sp.mode === "vsa"); }
-$("h3Sparse").addEventListener("change", (e) => { h3Sparse().mode = e.target.value; renderSparse(); saveState(); });
-$("h3MemOpt").addEventListener("change", (e) => { h3Sparse().memOpt = e.target.checked; renderSparse(); saveState(); });
-$("h3MemMode").addEventListener("change", (e) => { h3Sparse().memMode = e.target.value; saveState(); });
+$("h3Sparse").addEventListener("change", (e) => {
+  _autoPrevSparseMode[roleOf(state.dir, "h3")] = null;
+  h3Sparse().mode = e.target.value;
+  renderSparse(); renderAutoTuneHint(); saveState();
+});
+$("h3MemOpt").addEventListener("change", (e) => { h3Sparse().memOpt = e.target.checked; renderSparse(); renderAutoTuneHint(); saveState(); });
+$("h3MemMode").addEventListener("change", (e) => { h3Sparse().memMode = e.target.value; renderAutoTuneHint(); saveState(); });
+$("h3AimdoResidency").addEventListener("change", (e) => { h3Sparse().aimdoResidency = e.target.value; renderAutoTuneHint(); saveState(); });
 // FastH3 se entrenó con VSA: al elegirlo se fija VSA con su keep_percent en ambos papeles.
 function applyFastH3Rule(){
   const keep = fastH3TrainedKeep(state.models.h3.unet);
@@ -695,6 +702,7 @@ function h3TokenStats(w, h, upscaleBy, frames, dir){
 const H3_P2_STD_SIGMAS = "0.9035, 0.8000, 0.6316, 0.3158, 0.0000";
 const H3_P2_LONG_SIGMAS = "0.8000, 0.6316, 0.3158, 0.0000";
 let _autoClampedScale = false;
+const _autoPrevSparseMode = { p1: null, p2: null };
 
 function renderAutoTuneHint(){
   const st = h3TokenStats(state.width, state.height, state.upscaleBy, state.frames, state.dir);
@@ -713,6 +721,7 @@ function renderAutoTuneHint(){
       : (sp.mode === "h3sparse" ? `budget ${Math.round(sp.budget * 100)}%` : sp.mode);
     parts.push(spDesc);
     if(sp.memOpt) parts.push(`MemOpt (${sp.memMode === "Lower VRAM (slower)" ? "Lower VRAM" : "Standard"})`);
+    if(sp.aimdoResidency && sp.aimdoResidency !== "stock") parts.push(`AIMDO ${sp.aimdoResidency}`);
     if(h3Smp.tiledDecode) parts.push("decode tiled");
   }
   $("autoTuneHint").textContent = parts.join(" · ");
@@ -747,22 +756,44 @@ function applyDynamicTuning({ allowScaleAdjust = false, silent = false } = {}){
   }
 
   const st = h3TokenStats(state.width, state.height, state.upscaleBy, state.frames, state.dir);
-  const h3Smp = state.sampling.h3[roleOf(state.dir, "h3")];
+  const role = roleOf(state.dir, "h3");
+  const h3Smp = state.sampling.h3[role];
   const sp = h3Smp.sparse;
-  const prevSummary = `${sp.tau}|${sp.budget}|${sp.memOpt}|${sp.memMode}|${h3Smp.tiledDecode}|${h3Smp.sigmas}|${state.previewProfile}`;
+  const isFastH3 = fastH3TrainedKeep(state.models.h3.unet) != null;
+  const prevSummary = `${sp.mode}|${sp.tau}|${sp.budget}|${sp.memOpt}|${sp.memMode}|${sp.aimdoResidency}|${h3Smp.tiledDecode}|${h3Smp.sigmas}|${state.previewProfile}`;
+
+  const restoreSparseMode = () => {
+    if(_autoPrevSparseMode[role] && !isFastH3){
+      sp.mode = _autoPrevSparseMode[role];
+      _autoPrevSparseMode[role] = null;
+      changes.push(`sparse ${sp.mode}`);
+    }
+  };
+  const promoteToH3Sparse = () => {
+    if((sp.mode === "sol-attn" || sp.mode === "sla" || sp.mode === "bsvsa") && !isFastH3){
+      if(!_autoPrevSparseMode[role]) _autoPrevSparseMode[role] = sp.mode;
+      sp.mode = "h3sparse";
+      changes.push("H3 Sparse + MemOpt");
+    }
+  };
 
   if(st.tokens < 60000){
-    sp.memOpt = false; sp.memMode = "Standard"; h3Smp.tiledDecode = false;
+    restoreSparseMode();
+    sp.memOpt = false; sp.memMode = "Standard"; sp.aimdoResidency = "stock"; h3Smp.tiledDecode = false;
     if(sp.mode === "sol-attn") sp.tau = 1.3;
     if(sp.mode === "h3sparse") sp.budget = 0.30;
   } else if(st.tokens < 105000){
+    restoreSparseMode();
     h3Smp.tiledDecode = (st.h3F >= 209 && st.h3W * st.h3H >= 1536 * 896);
+    sp.aimdoResidency = st.tokens >= 85000 ? "0 blocks" : "stock";
     if(memOptApplies({ ...sp, memOpt: true })){ sp.memOpt = true; sp.memMode = "Standard"; }
     if(sp.mode === "sol-attn") sp.tau = 1.45;
     if(sp.mode === "h3sparse") sp.budget = 0.25;
   } else if(st.tokens < 155000){
+    promoteToH3Sparse();
     h3Smp.tiledDecode = true;
     state.previewProfile = "light";
+    sp.aimdoResidency = "0 blocks";
     if(memOptApplies({ ...sp, memOpt: true })){
       sp.memOpt = true;
       sp.memMode = st.tokens > 130000 ? "Lower VRAM (slower)" : "Standard";
@@ -770,8 +801,10 @@ function applyDynamicTuning({ allowScaleAdjust = false, silent = false } = {}){
     if(sp.mode === "sol-attn") sp.tau = 1.60;
     if(sp.mode === "h3sparse") sp.budget = 0.20;
   } else {
+    promoteToH3Sparse();
     h3Smp.tiledDecode = true;
     state.previewProfile = "light";
+    sp.aimdoResidency = "0 blocks";
     if(memOptApplies({ ...sp, memOpt: true })){ sp.memOpt = true; sp.memMode = "Lower VRAM (slower)"; }
     if(sp.mode === "sol-attn") sp.tau = 1.75;
     if(sp.mode === "h3sparse") sp.budget = 0.15;
@@ -793,9 +826,12 @@ function applyDynamicTuning({ allowScaleAdjust = false, silent = false } = {}){
   renderSampling("h3");
   updateResHint();
 
-  const nextSummary = `${sp.tau}|${sp.budget}|${sp.memOpt}|${sp.memMode}|${h3Smp.tiledDecode}|${h3Smp.sigmas}|${state.previewProfile}`;
+  const nextSummary = `${sp.mode}|${sp.tau}|${sp.budget}|${sp.memOpt}|${sp.memMode}|${sp.aimdoResidency}|${h3Smp.tiledDecode}|${h3Smp.sigmas}|${state.previewProfile}`;
   if(!silent && (changes.length || prevSummary !== nextSummary)){
-    log(`⚙️ Auto-ajuste 16 GB (${st.tier}, ~${Math.round(st.tokens / 1000)}k tokens H3): ${changes.length ? changes.join(", ") + " · " : ""}${h3Smp.tiledDecode ? "decode tiled, " : ""}${sp.mode === "sol-attn" ? `tau ${sp.tau.toFixed(2)}` : sp.mode}${sp.memOpt ? `, MemOpt ${sp.memMode}` : ""}.`, "l-info");
+    const spDesc = sp.mode === "sol-attn" ? `tau ${sp.tau.toFixed(2)}`
+      : (sp.mode === "h3sparse" ? `H3 Sparse ${Math.round(sp.budget * 100)}%` : sp.mode);
+    const aimdoDesc = sp.aimdoResidency && sp.aimdoResidency !== "stock" ? `, AIMDO ${sp.aimdoResidency}` : "";
+    log(`⚙️ Auto-ajuste 16 GB (${st.tier}, ~${Math.round(st.tokens / 1000)}k tokens H3): ${changes.length ? changes.join(", ") + " · " : ""}${h3Smp.tiledDecode ? "decode tiled, " : ""}${spDesc}${sp.memOpt ? `, MemOpt ${sp.memMode}` : ""}${aimdoDesc}.`, "l-info");
   }
 }
 
@@ -1244,6 +1280,12 @@ function applySparse(g, m, sp){
     }, _meta: { title: "H3 Memory Optimization" } };
     out = ["h3_memopt", 0];
   }
+  if(sp.aimdoResidency && sp.aimdoResidency !== "stock"){
+    g.h3_aimdo = { class_type: "H3AIMDOResidencyLimiter", inputs: {
+      model: out, residency: sp.aimdoResidency,
+    }, _meta: { title: `H3 AIMDO Limiter (${sp.aimdoResidency})` } };
+    out = ["h3_aimdo", 0];
+  }
   sink[m.SPARSE_SINK[1]] = out;
 }
 
@@ -1569,14 +1611,23 @@ function stateFromGraph(wf){
         smp.audioCfg = wf[m.GUIDER].inputs.audio_cfg ?? smp.videoCfg;
       }
     }
-    if(model === "h3" && wf[m.SPARSE]){
-      const spNode = wf[m.SPARSE];
-      if(spNode.class_type === "H3SparseAttentionAdvanced"){
-        smp.sparse.mode = "h3sparse";
-        if(typeof spNode.inputs?.video_budget === "number") smp.sparse.budget = spNode.inputs.video_budget;
-        if(str(spNode.inputs?.backend)) smp.sparse.h3Backend = spNode.inputs.backend;
-        if(typeof spNode.inputs?.early_steps === "number") smp.sparse.earlySteps = spNode.inputs.early_steps;
-        if(str(spNode.inputs?.head_budgets)) smp.sparse.headBudgets = spNode.inputs.head_budgets;
+    if(model === "h3"){
+      if(wf[m.SPARSE]){
+        const spNode = wf[m.SPARSE];
+        if(spNode.class_type === "H3SparseAttentionAdvanced"){
+          smp.sparse.mode = "h3sparse";
+          if(typeof spNode.inputs?.video_budget === "number") smp.sparse.budget = spNode.inputs.video_budget;
+          if(str(spNode.inputs?.backend)) smp.sparse.h3Backend = spNode.inputs.backend;
+          if(typeof spNode.inputs?.early_steps === "number") smp.sparse.earlySteps = spNode.inputs.early_steps;
+          if(str(spNode.inputs?.head_budgets)) smp.sparse.headBudgets = spNode.inputs.head_budgets;
+        }
+      }
+      if(wf.h3_memopt?.class_type === "H3MemoryOptimization"){
+        smp.sparse.memOpt = true;
+        if(str(wf.h3_memopt.inputs?.kitchen_v_memory_mode)) smp.sparse.memMode = wf.h3_memopt.inputs.kitchen_v_memory_mode;
+      }
+      if(wf.h3_aimdo?.class_type === "H3AIMDOResidencyLimiter"){
+        smp.sparse.aimdoResidency = str(wf.h3_aimdo.inputs?.residency) || "0 blocks";
       }
     }
   }

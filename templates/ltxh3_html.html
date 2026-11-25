@@ -193,6 +193,15 @@
         <div id="sparseParams"></div>
         <label class="row" style="align-items:center;gap:6px;font-size:11px;margin-bottom:4px;" title="Trocea la MLP y QKV de H3: menos VRAM a cambio de más tiempo. Útil para subir resolución o frames en LTX → H3."><input type="checkbox" id="h3MemOpt" style="width:auto;margin:0;"> H3 Memory Optimization (más resolución o frames)</label>
         <div class="row" id="h3MemModeRow" style="display:none;"><label>Modo de memoria</label><select id="h3MemMode"><option value="Standard" selected>Standard (recomendado 16 GB)</option><option value="Lower VRAM (slower)">Lower VRAM (más lento)</option></select></div>
+        <div class="row" title="Limita los bloques de pesos residentes en VRAM (DynamicVRAM). 0 blocks libera ~5-6 GB en 16 GB sin penalización apreciable en PCIe Gen5."><label>Límite VRAM AIMDO <span class="hint">(DynamicVRAM)</span></label>
+          <select id="h3AimdoResidency">
+            <option value="stock" selected>Stock (ComfyUI por defecto)</option>
+            <option value="0 blocks">0 blocks (mínima VRAM · PCIe Gen5)</option>
+            <option value="1 block">1 block</option>
+            <option value="2 blocks">2 blocks</option>
+            <option value="4 blocks">4 blocks</option>
+          </select>
+        </div>
         <label class="row" style="align-items:center;gap:6px;font-size:11px;margin-bottom:4px;" title="Decodifica el vídeo H3 por bloques espaciales/temporales (útil en clips largos o >1080p si se acerca a 16 GB VRAM)."><input type="checkbox" id="h3TiledDecode" style="width:auto;margin:0;"> Decode H3 por tiles (clips largos / &gt;1080p)</label>
         <div class="hint" id="sparseHint" style="font-size:10px;"></div>
       </div>
