@@ -617,7 +617,7 @@ function renderSparse(){
   $("h3AimdoResidency").value = sp.aimdoResidency || "stock";
   const memSkipped = sp.memOpt && !memOptApplies(sp, state.models.h3.unet);
   $("sparseHint").textContent = [
-    keep != null ? `Checkpoint FastH3: entrenado con VSA al ${keep}% (otros modos degradan el resultado).` : (sp.mode === "vsa" ? "VSA solo tiene sentido con checkpoints FastH3." : ""),
+    keep != null ? `Checkpoint FastH3: entrenado con VSA al ${keep}% (otros modos degradan el resultado).` : (sp.mode === "vsa" ? "VSA solo funciona con FastH3 (al generar hará fallback automático a H3 Sparse)." : ""),
     sp.mode === "bsvsa" ? "VSA de ComfyUI: sin capas to_gate_compress solo corre la fase fina (lo que usa el workflow oficial de 10Eros Max, al 10%)." : "",
     memSkipped ? "⚠️ Memory Optimization se omite con Block Sparse (usa H3 Sparse, VSA o atención densa)." : "",
   ].filter(Boolean).join(" ");
@@ -633,7 +633,8 @@ $("h3Sparse").addEventListener("change", (e) => {
 $("h3MemOpt").addEventListener("change", (e) => { h3Sparse().memOpt = e.target.checked; renderSparse(); renderAutoTuneHint(); saveState(); });
 $("h3MemMode").addEventListener("change", (e) => { h3Sparse().memMode = e.target.value; renderAutoTuneHint(); saveState(); });
 $("h3AimdoResidency").addEventListener("change", (e) => { h3Sparse().aimdoResidency = e.target.value; renderAutoTuneHint(); saveState(); });
-// FastH3 se entrenó con VSA: al elegirlo se fija VSA con su keep_percent en ambos papeles.
+// FastH3 se entrenó con VSA: al elegirlo se fija VSA con su keep_percent en ambos papeles;
+// al volver a un checkpoint estándar, VSA hace fallback a H3 Sparse para no fallar.
 function applyFastH3Rule(){
   const keep = fastH3TrainedKeep(state.models.h3.unet);
   if(keep != null){
@@ -642,8 +643,21 @@ function applyFastH3Rule(){
       state.sampling.h3[role].sparse.vsaKeep = keep;
     }
     log(`ℹ️ Checkpoint FastH3: atención fijada en VSA con keep_percent ${keep}% (valor entrenado).`, "l-info");
+  } else {
+    let switched = false;
+    for(const role of ["p1", "p2"]){
+      if(state.sampling.h3[role].sparse.mode === "vsa"){
+        state.sampling.h3[role].sparse.mode = "h3sparse";
+        switched = true;
+      }
+    }
+    if(switched){
+      log("ℹ️ Checkpoint estándar (sin FastH3): VSA cambiado automáticamente a H3 Sparse Advanced.", "l-info");
+      if(state.autoTune) applyDynamicTuning({ silent: true });
+    }
   }
   renderSparse();
+  renderAutoTuneHint();
 }
 
 // --- UI: DIRECCIÓN ---
@@ -1431,7 +1445,12 @@ function buildGraph(job){
 
   const ltxSmp = job.sampling.ltx[roleOf(job.dir, "ltx")];
   const h3Smp = job.sampling.h3[roleOf(job.dir, "h3")];
-  const h3Sp = h3Smp.sparse;
+  const rawSp = h3Smp.sparse;
+  const vsaInvalid = rawSp.mode === "vsa" && fastH3TrainedKeep(job.models.h3.unet) == null;
+  const h3Sp = vsaInvalid ? { ...rawSp, mode: "h3sparse" } : rawSp;
+  if(vsaInvalid && typeof log === "function"){
+    log("⚠️ El UNet H3 seleccionado no es FastH3: VSA cambiado automáticamente a H3 Sparse Advanced.", "l-warn");
+  }
   const h3LoraMode = job.models.h3.loraMode || "smart";
   const quantizedLayers = h3LoraMode === "smart"
     ? ((h3Sp.mode === "h3sparse" || memOptApplies(h3Sp)) ? "merge" : "auto")
