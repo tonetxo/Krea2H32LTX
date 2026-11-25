@@ -1252,10 +1252,11 @@ function findClipInWorkflow(workflow){
   return "";
 }
 
-// Nodos LoRA inyectados (145_1, 145_2, ...) en orden de cadena.
-function workflowLoraNodes(workflow){
-  return Object.keys(workflow).filter(k => /^145_\d+$/.test(k) && workflow[k]?.inputs?.lora_name)
-    .sort((a, b) => a.split("_")[1] - b.split("_")[1]).map(k => workflow[k]);
+// LoRAs del pase 1: H3PowerLoraStack "145", o la cadena 145_1, 145_2, ... de vídeos antiguos.
+function workflowLoras(workflow){
+  if(workflow["145"]) return loraEntriesOf(workflow["145"]);
+  return Object.keys(workflow).filter(k => /^145_\d+$/.test(k))
+    .sort((a, b) => a.split("_")[1] - b.split("_")[1]).flatMap(k => loraEntriesOf(workflow[k]));
 }
 
 function formatWorkflowToMeta(workflow, extra = {}){
@@ -1286,7 +1287,7 @@ function formatWorkflowToMeta(workflow, extra = {}){
   else if(workflow["18"]?.inputs?.scheduler) rows.push(["Scheduler", workflow["18"].inputs.scheduler]);
   if(workflow["15"]?.inputs?.noise_seed !== undefined) rows.push(["Seed", workflow["15"].inputs.noise_seed]);
   if(workflow["77"]?.inputs?.megapixels) rows.push(["Megapixels", workflow["77"].inputs.megapixels]);
-  const loras = workflowLoraNodes(workflow).map(n => `${n.inputs.lora_name.split('/').pop()} (${n.inputs.strength_model || 1})`);
+  const loras = workflowLoras(workflow).map(l => `${l.lora.split('/').pop()} (${l.strength})`);
   if(loras.length) rows.push(["LoRAs", loras.join(", ")]);
 
   return { title: "Metadata Vídeo", rows, loras };
@@ -2158,7 +2159,7 @@ function applyWorkflow(workflow){
   }
 
   // 7. LoRAs
-  loras.splice(0, loras.length, ...workflowLoraNodes(workflow).map(n => ({ on: true, lora: n.inputs.lora_name, strength: n.inputs.strength_model ?? 1.0 })));
+  loras.splice(0, loras.length, ...workflowLoras(workflow));
   renderLoras();
   saveLoraState();
 
@@ -2311,8 +2312,9 @@ function applyWorkflow(workflow){
       lrState.steps = sch.inputs.steps;
     }
     lrState.unet = workflow[N.LR_UNET]?.inputs?.unet_name || "";
-    lrState.lora = workflow[N.LR_LORA]?.inputs?.lora_name || "";
-    if(typeof workflow[N.LR_LORA]?.inputs?.strength_model === "number") lrState.loraStrength = workflow[N.LR_LORA].inputs.strength_model;
+    const lrLora = loraEntriesOf(workflow[N.LR_LORA])[0];
+    lrState.lora = lrLora?.lora || "";
+    if(lrLora) lrState.loraStrength = lrLora.strength;
   }
   setLatentRefineUI(lrState);
   updateCalculatedResolution(...lastResOrig);
@@ -4142,16 +4144,11 @@ function buildGraph(j){
     delete g[N.SOL_H3];
   }
 
-  // 8. Inyección dinámica de LoRAs (145_1, 145_2, ...)
-  loras.filter(l => l.on && l.lora).forEach((l, i) => {
-    const id = `145_${i + 1}`;
-    g[id] = {
-      class_type: "LoraLoaderModelOnly",
-      inputs: { model: [currentModelNode, 0], lora_name: l.lora, strength_model: l.strength },
-      _meta: { title: `LoRA ${i + 1}` }
-    };
-    currentModelNode = id;
-  });
+  // 8. LoRAs: un único H3PowerLoraStack
+  if(loras.some(l => l.on && l.lora)){
+    g["145"] = h3LoraStackNode([currentModelNode, 0], loras);
+    currentModelNode = "145";
+  }
 
   // 9. ModelPreviewOverrideKJ (Live preview animado multi-frame en tiempo real)
   const prevMethod = getPreviewMethod();
@@ -5298,7 +5295,7 @@ function buildGraph(j){
         chain(N.LR_MEMOPT, { class_type: "H3MemoryOptimization", inputs: h3MemOptInputs(attnMemMode), _meta: { title: "H3 Memory Optimization refinado" } });
       }
       if(lrState.lora){
-        chain(N.LR_LORA, { class_type: "LoraLoaderModelOnly", inputs: { lora_name: lrState.lora, strength_model: lrState.loraStrength }, _meta: { title: "LoRA refinado" } });
+        chain(N.LR_LORA, h3LoraStackNode(null, [{ on: true, lora: lrState.lora, strength: lrState.loraStrength }], "LoRA refinado"));
       }
       if(g["170"]) chain(N.LR_PREVIEW, { ...g["170"], _meta: { title: "Preview refinado" } });
       log(`🔬 Refinado con ${refUnet.split("/").pop()}${refKeep != null ? ` (VSA ${refKeep}%)` : (g[N.LR_MEMOPT] ? " + Memory Optimization" : "")}${lrState.lora ? ` + ${lrState.lora.split("/").pop()}` : ""}`);

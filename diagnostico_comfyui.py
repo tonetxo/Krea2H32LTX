@@ -88,6 +88,13 @@ REQUIRED_PACKAGES = [
         "workflows": ["Krea2", "LTXV"],
     },
     {
+        "name": "ComfyUI-H3-PowerLoraStack",
+        "repo": "https://github.com/cicalooo/ComfyUI-H3-PowerLoraStack",
+        "nodes": ["H3PowerLoraStack"],
+        "critical": False,
+        "workflows": ["MiniMaxH3 / MMH3X2 / LTXH3 (LoRAs de H3; sin él, solo funcionan sin LoRAs)"],
+    },
+    {
         "name": "ComfyUI-H3-FaceRefine",
         "repo": "https://github.com/Carasibana/ComfyUI-H3-FaceRefine.git",
         "nodes": ["H3FaceTrackCrop", "H3FaceStitch", "H3PerFrameDenoise"],

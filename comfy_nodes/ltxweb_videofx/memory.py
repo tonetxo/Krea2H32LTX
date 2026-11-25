@@ -8,7 +8,11 @@ page cache ya los soltó). Aquí solo se vacía la residencia en VRAM.
 Es una ruta y no un nodo a propósito: ejecutar cualquier prompt deja los
 loaders del workflow anterior como generación vieja y la caché RAM_PRESSURE los
 expulsa (`ram_inactive` ≈ toda la RAM), con lo que el modelo se libera igual.
-Solo actúa con la cola vacía para no competir con el worker.
+Solo actúa con la cola vacía para no competir con el worker, y nunca modifica
+`current_loaded_models`: esta ruta corre en el hilo de aiohttp y el worker puede
+estar recorriendo la lista (unload_all_models tras un /free). Quitarle entradas
+desde aquí lo tumbaba con IndexError. Los ModelPatcher clásicos (p. ej. el
+LoraBank de H3PowerLoraStack) se quedan donde están y ComfyUI los gestiona.
 """
 
 import logging
@@ -26,18 +30,9 @@ async def offload_vram(request):
     if PromptServer.instance.prompt_queue.get_tasks_remaining() > 0:
         return web.json_response({"error": "cola ocupada"}, status=409)
     freed = 0
-    legacy = []
-    for m in mm.current_loaded_models:
-        if m.model is None:
-            continue
-        if m.model.is_dynamic():
+    for m in list(mm.current_loaded_models):
+        if m.model is not None and m.model.is_dynamic():
             freed += m.model.partially_unload(m.model.offload_device, 1e30)
-        else:
-            legacy.append(m)
-    # ModelPatcher clásico: detach mueve los pesos a offload_device (RAM).
-    for m in legacy:
-        m.model_unload()
-        mm.current_loaded_models.remove(m)
     mm.soft_empty_cache()
-    log.info("VRAM liberada: %.2f GB dinámicos, %d modelos clásicos a RAM", freed / (1024 ** 3), len(legacy))
-    return web.json_response({"freed_gb": round(freed / (1024 ** 3), 2), "legacy": len(legacy)})
+    log.info("VRAM liberada: %.2f GB dinámicos", freed / (1024 ** 3))
+    return web.json_response({"freed_gb": round(freed / (1024 ** 3), 2)})

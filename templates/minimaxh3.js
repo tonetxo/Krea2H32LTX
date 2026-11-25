@@ -3145,15 +3145,13 @@ async function applyWorkflow(workflow, opts={}){
   if(vaeSet) setApplied("VAE Vídeo"); else setMissing("VAE Vídeo");
 
   // LoRAs
-  // La Turbo LoRA del pase 2 tiene su propio control: no entra en la lista.
-  const loraNodesFound = findAllByClass("LoraLoaderModelOnly").concat(findAllByClass("LoraLoader"))
-    .filter(f => f.id !== N.LORA_TURBO2 && f.node?._meta?.title !== "Turbo LoRA Pase 2" && f.node?.inputs?.lora_name && f.node.inputs.lora_name !== "None");
-  if(loraNodesFound.length > 0){
-    loras.splice(0, loras.length, ...loraNodesFound.map(({node: {inputs: inp}}) => ({
-      on: true,
-      lora: inp.lora_name,
-      strength: (typeof inp.strength_model === "number") ? inp.strength_model : ((typeof inp.strength === "number") ? inp.strength : 1.0)
-    })));
+  // El pase 2 (Turbo LoRA y copias de estilo "404_style_*" en vídeos antiguos) tiene su propio control.
+  const restoredLoras = workflow[N.LORA1]?.class_type === "H3PowerLoraStack" ? loraEntriesOf(workflow[N.LORA1])
+    : findAllByClass("LoraLoaderModelOnly")
+        .filter(f => f.id !== N.LORA_TURBO2 && !f.id.startsWith("404_style_") && f.node?._meta?.title !== "Turbo LoRA Pase 2" && f.node.inputs?.lora_name !== "None")
+        .flatMap(f => loraEntriesOf(f.node));
+  if(restoredLoras.length > 0){
+    loras.splice(0, loras.length, ...restoredLoras);
     renderLoras();
     saveLoraState();
     setApplied("LoRAs");
@@ -3419,9 +3417,10 @@ async function applyWorkflow(workflow, opts={}){
     }
     let p2Lora = "";
     let p2LoraStrength = 1.0;
-    if(turbo2Node && turbo2Node.inputs){
-      p2Lora = turbo2Node.inputs.lora_name || "";
-      if(typeof turbo2Node.inputs.strength_model === "number") p2LoraStrength = turbo2Node.inputs.strength_model;
+    const turbo2 = loraEntriesOf(turbo2Node)[0];
+    if(turbo2){
+      p2Lora = turbo2.lora;
+      p2LoraStrength = turbo2.strength;
     }
 
     const lu = {
@@ -4573,34 +4572,18 @@ function buildGraph(job){
   delete g["141"]; delete g["142"]; delete g["143"]; delete g["144"]; delete g["146"];
   delete g["156"]; delete g["157"]; delete g["160"];
 
-  // 7. Proceso de LoRAs dinámico
+  // 7. LoRAs: un único H3PowerLoraStack con las activas que existan en el servidor
   const jobLoras = j ? j.loras : loras;
-  for(let i = 0; i < jobLoras.length; i++){
-    const loraObj = jobLoras[i];
-    const name = loraObj ? loraObj.lora : "";
-    let resolvedName = name;
-    let exists = false;
-    if(name && typeof AVAILABLE_LORAS !== "undefined"){
-      const targetBase = name.replace(/^.*\//, "").toLowerCase();
-      const matched = AVAILABLE_LORAS.find(al => al.replace(/^.*\//, "").toLowerCase() === targetBase || al === name);
-      if(matched){ resolvedName = matched; exists = true; }
-    }
-    const shouldBypass = !loraObj || !loraObj.on || !exists || !resolvedName;
-    if(shouldBypass){
-      if(i === 0) delete g[N.LORA1];
-    } else {
-      const nodeKey = (i === 0) ? N.LORA1 : `${N.LORA1}_${i + 1}`;
-      g[nodeKey] = {
-        class_type: "LoraLoaderModelOnly",
-        inputs: {
-          model: [currentModelNode, 0],
-          lora_name: resolvedName,
-          strength_model: (typeof loraObj.strength === "number") ? loraObj.strength : 1.0
-        },
-        _meta: { title: `Load LoRA ${i+1}` }
-      };
-      currentModelNode = nodeKey;
-    }
+  const stackLoras = jobLoras.filter(l => l && l.on && l.lora).map(l => {
+    const base = l.lora.replace(/^.*\//, "").toLowerCase();
+    const matched = (typeof AVAILABLE_LORAS !== "undefined" ? AVAILABLE_LORAS : []).find(al => al === l.lora || al.replace(/^.*\//, "").toLowerCase() === base);
+    return matched ? { ...l, lora: matched } : null;
+  }).filter(Boolean);
+  if(stackLoras.length){
+    g[N.LORA1] = h3LoraStackNode([currentModelNode, 0], stackLoras);
+    currentModelNode = N.LORA1;
+  } else {
+    delete g[N.LORA1];
   }
 
   // 6c. Sol-H3 SOL Attention (Experimental) — kernel CuTe SM120 para Blackwell
@@ -5476,38 +5459,10 @@ function buildGraph(job){
           delete g[N.AIMDO2];
         }
 
-        // Cargar Turbo LoRA (ej. taomate 3step)
-        g[N.LORA_TURBO2] = {
-          class_type: "LoraLoaderModelOnly",
-          inputs: {
-            model: [model2Node, 0],
-            lora_name: p2Lora,
-            strength_model: p2Strength
-          },
-          _meta: { title: "Turbo LoRA Pase 2" }
-        };
+        // Turbo LoRA (ej. taomate 3step) + LoRAs de estilo del usuario (sin destilaciones turbo), en un stack
+        const styleLoras = jobLoras.filter(l => l && l.on && l.lora && !/turbo|step|acc|lightx2v|fast|hyperflow/i.test(l.lora));
+        g[N.LORA_TURBO2] = h3LoraStackNode([model2Node, 0], [{ on: true, lora: p2Lora, strength: p2Strength }, ...styleLoras], "Turbo LoRA Pase 2");
         model2Node = N.LORA_TURBO2;
-
-        // Inheritar LoRAs de estilo del usuario (excluyendo destilaciones turbo)
-        for(let li = 0; li < jobLoras.length; li++){
-          const lObj = jobLoras[li];
-          if(lObj && lObj.on && lObj.lora){
-            const isTurbo = /turbo|step|acc|lightx2v|fast|hyperflow/i.test(lObj.lora);
-            if(!isTurbo){
-              const styleKey = "404_style_" + li;
-              g[styleKey] = {
-                class_type: "LoraLoaderModelOnly",
-                inputs: {
-                  model: [model2Node, 0],
-                  lora_name: lObj.lora,
-                  strength_model: (typeof lObj.strength === "number") ? lObj.strength : 1.0
-                },
-                _meta: { title: `Style LoRA Pase 2 (${li+1})` }
-              };
-              model2Node = styleKey;
-            }
-          }
-        }
 
         // Sol-H3 en pase 2 si está activo
         const solH3State = j ? j.solH3 : getSolH3State();
@@ -6785,14 +6740,7 @@ async function loadVideoHistory(){
                 ["Pasos", wf?.["124"]?.inputs?.steps || "—"],
                 ["Seed", wf?.["15"]?.inputs?.noise_seed ?? "—"]
               );
-              const loras = [];
-              if(wf){
-                for(const k of Object.keys(wf)){
-                  if(wf[k]?.inputs?.lora_name){
-                    loras.push(`${String(wf[k].inputs.lora_name).split("/").pop()} (${wf[k].inputs.strength_model || 1})`);
-                  }
-                }
-              }
+              const loras = wf ? Object.values(wf).flatMap(loraEntriesOf).map(l => `${String(l.lora).split("/").pop()} (${l.strength})`) : [];
               if(loras.length) rows.push(["LoRAs", loras.join(", ")]);
               card.dataset.meta = JSON.stringify({ title: "Metadata Vídeo", rows, loras });
               showVariantTooltip(card);

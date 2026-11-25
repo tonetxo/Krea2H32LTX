@@ -103,7 +103,7 @@ function samplingFromGraph(dir, model){
   if(model === "h3"){
     const sp = g[m.SPARSE]?.inputs || {};
     s.sparse = {
-      mode: sp.selection || "sol-attn",
+      mode: sp.selection === "vsa" ? "bsvsa" : (sp.selection || "sol-attn"),
       tau: sp["selection.tau"] ?? 1.3,
       keep: sp["selection.keep_percent"] ?? 10,
       vsaKeep: 20,
@@ -421,7 +421,7 @@ function renderSparse(){
   $("h3Sparse").value = sp.mode;
   const f2 = v => Number(v).toFixed(2), pct = v => `${Number(v).toFixed(1)}%`;
   let html = "";
-  if(sp.mode === "sol-attn" || sp.mode === "sla"){
+  if(sp.mode === "sol-attn" || sp.mode === "sla" || sp.mode === "bsvsa"){
     html += sp.mode === "sol-attn" ? sliderRow("Tau (más alto = más disperso)", "tau", 0, 4, 0.05, sp.tau, f2) : sliderRow("keep_percent", "keep", 0.5, 95, 0.5, sp.keep, pct);
     html += sliderRow("Inicio (start_percent)", "start", 0, 1, 0.01, sp.start, f2);
     html += sliderRow("Fin (end_percent)", "end", 0, 1, 0.01, sp.end, f2);
@@ -446,6 +446,7 @@ function renderSparse(){
   const memSkipped = sp.memOpt && !memOptApplies(sp, state.models.h3.unet);
   $("sparseHint").textContent = [
     keep != null ? `Checkpoint FastH3: entrenado con VSA al ${keep}% (otros modos degradan el resultado).` : (sp.mode === "vsa" ? "VSA solo tiene sentido con checkpoints FastH3." : ""),
+    sp.mode === "bsvsa" ? "VSA de ComfyUI: sin capas to_gate_compress solo corre la fase fina (lo que usa el workflow oficial de 10Eros Max, al 10%)." : "",
     memSkipped ? "⚠️ Memory Optimization se omite: requiere H3 Sparse o atención densa, y no vale para FastH3." : "",
   ].filter(Boolean).join(" ");
 }
@@ -858,14 +859,23 @@ function pruneGraph(g, outputs){
   for(const id of Object.keys(g)) if(!keep.has(id)) delete g[id];
 }
 
-function applyModels(g, m, models){
+function applyModels(g, m, models, model){
   g[m.UNET].inputs.unet_name = models.unet;
   g[m.CLIP].inputs.clip_name = models.clip;
   g[m.VAE_V].inputs.vae_name = models.vaeV;
   g[m.VAE_A].inputs.vae_name = models.vaeA;
   // Cadena de LoRAs reconstruida: UNet -> LoRA activas -> consumidor original.
+  // H3 usa un único H3PowerLoraStack; LTX, la cadena estándar.
   m.LORAS.forEach(id => delete g[id]);
   let ref = [m.UNET, 0];
+  if(model === "h3"){
+    if(models.loras.some(l => l.on && l.lora)){
+      g[`${m.UNET}_lorastack`] = h3LoraStackNode(ref, models.loras);
+      ref = [`${m.UNET}_lorastack`, 0];
+    }
+    g[m.LORA_SINK[0]].inputs[m.LORA_SINK[1]] = ref;
+    return;
+  }
   models.loras.filter(l => l.on && l.lora).forEach((l, i) => {
     const id = `${m.UNET}_lora${i + 1}`;
     g[id] = { class_type: "LoraLoaderModelOnly", inputs: { model: ref, lora_name: l.lora, strength_model: l.strength }, _meta: { title: `LoRA ${i + 1}` } };
@@ -879,14 +889,14 @@ function applySparse(g, m, sp){
   const sink = g[m.SPARSE_SINK[0]].inputs;
   if(sp.mode === "none") delete g[m.SPARSE];
   const prev = g[m.SPARSE]?.inputs || {};
-  if(sp.mode === "sol-attn" || sp.mode === "sla"){
+  if(sp.mode === "sol-attn" || sp.mode === "sla" || sp.mode === "bsvsa"){
     g[m.SPARSE] = { class_type: "BlockSparseAttention", inputs: {
-      model: base, selection: sp.mode,
+      model: base, selection: sp.mode === "bsvsa" ? "vsa" : sp.mode,
       ...(sp.mode === "sol-attn" ? { "selection.tau": sp.tau } : { "selection.keep_percent": sp.keep }),
       start_percent: sp.start, end_percent: sp.end, dense_blocks: prev.dense_blocks ?? "",
       min_tokens: sp.minTokens, extra_tokens: prev.extra_tokens ?? 256,
       sink_conditioning: prev.sink_conditioning || "exact_kv_and_rows", verbose: false,
-    }, _meta: { title: `Block Sparse (${sp.mode})` } };
+    }, _meta: { title: `Block Sparse (${sp.mode === "bsvsa" ? "vsa" : sp.mode})` } };
   } else if(sp.mode === "vsa"){
     g[m.SPARSE] = { class_type: "H3VSAAttention", inputs: {
       model: base, keep_percent: sp.vsaKeep, dense_first_steps: 0, dense_layers: "",
@@ -1032,8 +1042,8 @@ function buildGraph(job){
   const W2 = nearest32(W * job.upscaleBy), H2 = nearest32(Hh * job.upscaleBy);
   const pass1Only = job.pass1Only;
 
-  applyModels(g, L, job.models.ltx);
-  applyModels(g, H, job.models.h3);
+  applyModels(g, L, job.models.ltx, "ltx");
+  applyModels(g, H, job.models.h3, "h3");
   applySparse(g, H, job.sampling.h3[roleOf(job.dir, "h3")].sparse);
   for(const model of ["ltx", "h3"]) applySampling(g, d[model], model, job.sampling[model][roleOf(job.dir, model)]);
   const audioOut = applyExternalAudio(g, d, job);
@@ -1187,8 +1197,11 @@ function stateFromGraph(wf){
     mm.clip = str(wf[m.CLIP]?.inputs?.clip_name) || mm.clip;
     mm.vaeV = str(wf[m.VAE_V]?.inputs?.vae_name) || mm.vaeV;
     mm.vaeA = str(wf[m.VAE_A]?.inputs?.vae_name) || mm.vaeA;
-    const loras = Object.values(wf).filter(n => n?.class_type === "LoraLoaderModelOnly" && (model === "h3" ? isH3Name(n.inputs.lora_name || "") : !isH3Name(n.inputs.lora_name || "")));
-    if(loras.length) mm.loras = loras.map(n => ({ on: true, lora: n.inputs.lora_name, strength: n.inputs.strength_model }));
+    // H3 sale de su H3PowerLoraStack; en vídeos antiguos (cadenas LoraLoaderModelOnly) se reparte por nombre.
+    const legacy = Object.values(wf).filter(n => n?.class_type === "LoraLoaderModelOnly").flatMap(loraEntriesOf);
+    const stack = Object.values(wf).filter(n => n?.class_type === "H3PowerLoraStack").flatMap(loraEntriesOf);
+    const loras = model === "h3" ? (stack.length ? stack : legacy.filter(l => isH3Name(l.lora))) : legacy.filter(l => !isH3Name(l.lora));
+    if(loras.length) mm.loras = loras;
     const smp = s.sampling[model][roleOf(dir, model)];
     if(str(wf[m.SAMPLER_SEL]?.inputs?.sampler_name)) smp.sampler = wf[m.SAMPLER_SEL].inputs.sampler_name;
     if(str(wf[m.SIGMAS]?.inputs?.sigmas)){ smp.mode = "manual"; smp.sigmas = wf[m.SIGMAS].inputs.sigmas; }

@@ -1159,6 +1159,32 @@ function loadLoraState() {
     } catch (e) { console.error("Error cargando estado LoRA", e); }
   }
 }
+// --- H3 POWER LORA STACK ---
+// Las LoRAs de MiniMax H3 van en un único H3PowerLoraStack (ComfyUI-H3-PowerLoraStack).
+// "auto" aplica la LoRA como rama en tiempo de ejecución en las capas cuantizadas (el
+// merge estándar descuantizar + sumar + recuantizar emborrona con bases INT8) y fusiona
+// el resto. "branch" descarta las que no admiten rama (mlp.fc2 en INT8): ~1/4 de la LoRA.
+const H3_LORA_STACK_OPTS = { quantized_layers: "auto", adaln_port: "auto" };
+function h3LoraStackNode(modelRef, loraList, title = "H3 Power LoRA Stack"){
+  const inputs = { model: modelRef, ...H3_LORA_STACK_OPTS };
+  loraList.filter(l => l && l.on && l.lora).forEach((l, i) => {
+    inputs[`lora_${i + 1}`] = { on: true, lora: l.lora, strength: l.strength ?? 1.0 };
+  });
+  return { class_type: "H3PowerLoraStack", inputs, _meta: { title } };
+}
+// LoRAs de un nodo H3PowerLoraStack o LoraLoaderModelOnly (workflows antiguos), en orden.
+function loraEntriesOf(node){
+  if(node?.class_type === "H3PowerLoraStack"){
+    return Object.keys(node.inputs || {}).filter(k => /^lora_\d+$/.test(k) && node.inputs[k]?.lora)
+      .sort((a, b) => a.split("_")[1] - b.split("_")[1])
+      .map(k => ({ on: node.inputs[k].on !== false, lora: node.inputs[k].lora, strength: node.inputs[k].strength ?? 1.0 }));
+  }
+  if(node?.class_type === "LoraLoaderModelOnly" && node.inputs?.lora_name){
+    return [{ on: true, lora: node.inputs.lora_name, strength: node.inputs.strength_model ?? 1.0 }];
+  }
+  return [];
+}
+
 function loadModels(){
   const sel = $("modelSelect");
   if(!sel) return;
