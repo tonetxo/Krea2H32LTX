@@ -159,6 +159,7 @@ function modelsFromGraph(dir, model){
     clip: resolveExisting(g[m.CLIP].inputs.clip_name, MODEL_LISTS.clip(model)),
     vaeV: resolveExisting(g[m.VAE_V].inputs.vae_name, MODEL_LISTS.vaeV(model)),
     vaeA: resolveExisting(g[m.VAE_A].inputs.vae_name, MODEL_LISTS.vaeA(model)),
+    ...(model === "h3" ? { loraMode: "smart" } : {}),
     loras: m.LORAS.map(id => {
       const raw = g[id].inputs.lora_name;
       const lora = model === "h3" ? resolveExisting(raw, MODEL_LISTS.lora(model), turboPref) : resolveExisting(raw, MODEL_LISTS.lora(model));
@@ -394,8 +395,18 @@ function renderLoraHints(){
     h3Notes.push("⚠️ UNet con Turbo integrado + LoRA Turbo activa: riesgo de doble destilación.");
   }
   const sp = h3Sparse();
-  if(h3LorasOn.length && (sp.mode === "h3sparse" || memOptApplies(sp, state.models.h3.unet))){
-    h3Notes.push("ℹ️ Con H3-Optimizations se usará quantized_layers=\"merge\" en el stack para que las LoRAs no sean ignoradas por los kernels fusionados (para máxima fidelidad LoRA usa Block Sparse o un UNet turbo fusionado).");
+  const loraMode = state.models.h3.loraMode || "smart";
+  const h3OptActive = sp.mode === "h3sparse" || memOptApplies(sp, state.models.h3.unet);
+  if(h3LorasOn.length && h3OptActive){
+    if(loraMode === "smart" || loraMode === "merge"){
+      h3Notes.push("ℹ️ Con H3-Optimizations se usa quantized_layers=\"merge\" para que las LoRAs no sean ignoradas por los kernels fusionados.");
+    } else {
+      h3Notes.push(`⚠️ Con H3 Sparse o Memory Optimization, "${loraMode}" puede hacer que los kernels fusionados ignoren las capas en rama (usa "Merge" o "Automático" si la LoRA no aplica).`);
+    }
+  } else if(h3LorasOn.length && loraMode === "merge"){
+    h3Notes.push("ℹ️ Merge forzado: evita el branch bank en VRAM, pero pierde fidelidad en bases W4A8/INT4.");
+  } else if(h3LorasOn.length && loraMode === "branch"){
+    h3Notes.push("ℹ️ Branch estricto: no modifica pesos base; omite las capas cuantizadas sin ruta de rama.");
   }
   const missH3 = h3LorasOn.filter(l => !(AVAILABLE_LORAS || []).includes(l.lora));
   if(missH3.length) h3Notes.push("⚠️ Falta en disco: " + missH3.map(l => l.lora.split("/").pop()).join(", "));
@@ -405,8 +416,10 @@ function renderModels(model){
   for(const [field, suffix] of Object.entries(MODEL_FIELDS)){
     fillSelect($(model + suffix), MODEL_LISTS[field](model), state.models[model][field]);
   }
+  if(model === "h3") $("h3LoraMode").value = state.models.h3.loraMode || "smart";
   renderLoraList(model);
 }
+$("h3LoraMode").addEventListener("change", (e) => { state.models.h3.loraMode = e.target.value; renderLoraHints(); saveState(); });
 for(const model of ["ltx", "h3"]){
   for(const [field, suffix] of Object.entries(MODEL_FIELDS)){
     $(model + suffix).addEventListener("change", (e) => {
@@ -1225,7 +1238,8 @@ function applyModels(g, m, models, model, opts = {}){
   if(model === "h3"){
     const activeLoras = models.loras.filter(l => l.on && l.lora);
     if(activeLoras.length){
-      const loraOpts = opts.forceMergeLoras ? { quantized_layers: "merge" } : null;
+      const qMode = opts.quantizedLayers || "auto";
+      const loraOpts = qMode !== "auto" ? { quantized_layers: qMode } : null;
       g[`${m.UNET}_lorastack`] = h3LoraStackNode(ref, activeLoras, "H3 Power LoRA Stack", loraOpts);
       ref = [`${m.UNET}_lorastack`, 0];
     }
@@ -1418,10 +1432,13 @@ function buildGraph(job){
   const ltxSmp = job.sampling.ltx[roleOf(job.dir, "ltx")];
   const h3Smp = job.sampling.h3[roleOf(job.dir, "h3")];
   const h3Sp = h3Smp.sparse;
-  const forceMergeLoras = (h3Sp.mode === "h3sparse" || memOptApplies(h3Sp)) && job.models.h3.loras.some(l => l.on && l.lora);
+  const h3LoraMode = job.models.h3.loraMode || "smart";
+  const quantizedLayers = h3LoraMode === "smart"
+    ? ((h3Sp.mode === "h3sparse" || memOptApplies(h3Sp)) ? "merge" : "auto")
+    : h3LoraMode;
 
   applyModels(g, L, job.models.ltx, "ltx", { attnBackend: ltxSmp.attnBackend });
-  applyModels(g, H, job.models.h3, "h3", { attnBackend: h3Smp.attnBackend, forceMergeLoras });
+  applyModels(g, H, job.models.h3, "h3", { attnBackend: h3Smp.attnBackend, quantizedLayers });
   applySparse(g, H, h3Sp);
   for(const model of ["ltx", "h3"]) applySampling(g, d[model], model, job.sampling[model][roleOf(job.dir, model)]);
   // Con CFG 1.0 (destilado), BasicGuider + desvío de negative en LTXVConditioning evitan ejecutar Gemma-4 en el prompt negativo.
@@ -1595,9 +1612,14 @@ function stateFromGraph(wf){
     mm.vaeA = str(wf[m.VAE_A]?.inputs?.vae_name) || mm.vaeA;
     // H3 sale de su H3PowerLoraStack; en vídeos antiguos (cadenas LoraLoaderModelOnly) se reparte por nombre.
     const legacy = Object.values(wf).filter(n => n?.class_type === "LoraLoaderModelOnly").flatMap(loraEntriesOf);
-    const stack = Object.values(wf).filter(n => n?.class_type === "H3PowerLoraStack").flatMap(loraEntriesOf);
+    const stackNodes = Object.values(wf).filter(n => n?.class_type === "H3PowerLoraStack");
+    const stack = stackNodes.flatMap(loraEntriesOf);
     const loras = model === "h3" ? (stack.length ? stack : legacy.filter(l => isH3Name(l.lora))) : legacy.filter(l => !isH3Name(l.lora));
     if(loras.length) mm.loras = loras;
+    if(model === "h3" && stackNodes.length){
+      const ql = str(stackNodes[0]?.inputs?.quantized_layers);
+      if(ql === "auto" || ql === "branch" || ql === "merge") mm.loraMode = ql;
+    }
     const smp = s.sampling[model][roleOf(dir, model)];
     if(str(wf[m.SAMPLER_SEL]?.inputs?.sampler_name)) smp.sampler = wf[m.SAMPLER_SEL].inputs.sampler_name;
     if(str(wf[m.SIGMAS]?.inputs?.sigmas)){ smp.mode = "manual"; smp.sigmas = wf[m.SIGMAS].inputs.sigmas; }
