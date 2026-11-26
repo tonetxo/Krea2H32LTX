@@ -718,15 +718,19 @@
         </div>
       </div>
 
-      <!-- SPECTRUM (ACELERACIÓN DE DIFUSIÓN · KREA2 Y QWEN) -->
+      <!-- SPECTRUM (ACELERACIÓN DE DIFUSIÓN · BASE / REFINER) -->
       <div class="panel">
         <div class="collapsible-header" id="spectrumToggle">
-          <span class="arrow">▶</span> Spectrum (Aceleración de Difusión · Krea2 y Qwen)
+          <span class="arrow">▶</span> Spectrum (Aceleración de Difusión · Base / Refiner)
         </div>
         <div class="collapsible-body" id="spectrumBody">
           <div class="row" style="display:flex;align-items:center;gap:8px;">
-            <input type="checkbox" id="spectrumEnabled" checked style="margin:0;">
-            <label for="spectrumEnabled" style="margin:0;font-size:11px;cursor:pointer;">Activar SwarmSpectrum (aceleración por polinomios de Chebyshev)</label>
+            <input type="checkbox" id="spectrumBaseEnabled" style="margin:0;">
+            <label for="spectrumBaseEnabled" style="margin:0;font-size:11px;cursor:pointer;">Activar en Pase 1 (Base)</label>
+          </div>
+          <div class="row" style="display:flex;align-items:center;gap:8px;margin-top:4px;">
+            <input type="checkbox" id="spectrumRefinerEnabled" checked style="margin:0;">
+            <label for="spectrumRefinerEnabled" style="margin:0;font-size:11px;cursor:pointer;">Activar en Pase 2 (Refiner)</label>
           </div>
           <div class="row slider-row" style="margin-top:6px;">
             <label>Weight (w)</label>
@@ -739,7 +743,7 @@
             <div class="slider-val" id="spectrumLamVal">0.10</div>
           </div>
           <div class="hint" style="font-size:10px;margin-top:4px;">
-            Acelera el muestreo de difusión reutilizando estados predichos mediante polinomios de Chebyshev. Reduce el tiempo de cómputo en un 25-35%.
+            Acelera el muestreo (~25-35%) por polinomios de Chebyshev en cualquier arquitectura (MOSS, Qwen, Flux, Krea2). En pases turbo de pocos pasos (ej. Krea2) conviene dejarlo desactivado para evitar difuminado.
           </div>
         </div>
       </div>

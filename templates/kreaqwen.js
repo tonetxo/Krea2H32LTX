@@ -1338,7 +1338,8 @@ function snapshotJob(isBaseOnly = false){
     refinerSampler: $("refinerSamplerName")?.value || "euler",
     refinerScheduler: $("refinerSchedulerName")?.value || "simple",
     refinerLoras: JSON.parse(JSON.stringify(refinerLoras)),
-    spectrumEnabled: $("spectrumEnabled") ? $("spectrumEnabled").checked : true,
+    spectrumBaseEnabled: !!$("spectrumBaseEnabled")?.checked,
+    spectrumRefinerEnabled: !!$("spectrumRefinerEnabled")?.checked,
     spectrumW: parseFloat($("spectrumW")?.value || "0.3"),
     spectrumLam: parseFloat($("spectrumLam")?.value || "0.1"),
     keepModelInRam: $("keepModelInRam")?.checked,
@@ -1440,7 +1441,8 @@ function saveKreaQwenSettings(){
     varianceSeedValue: $("varianceSeed")?.value || "315489554057974",
     eta: $("etaSlider")?.value || "0.5",
 
-    spectrumEnabled: $("spectrumEnabled") ? $("spectrumEnabled").checked : true,
+    spectrumBaseEnabled: !!$("spectrumBaseEnabled")?.checked,
+    spectrumRefinerEnabled: !!$("spectrumRefinerEnabled")?.checked,
     spectrumW: $("spectrumW")?.value || "0.3",
     spectrumLam: $("spectrumLam")?.value || "0.1",
 
@@ -1606,8 +1608,9 @@ function restoreKreaQwenSettings(){
     }
 
     // Spectrum
-    if(s.spectrumEnabled !== undefined && $("spectrumEnabled")) $("spectrumEnabled").checked = !!s.spectrumEnabled;
-    else if($("spectrumEnabled")) $("spectrumEnabled").checked = true;
+    const legacySpec = s.spectrumEnabled !== undefined ? !!s.spectrumEnabled : undefined;
+    if($("spectrumBaseEnabled")) $("spectrumBaseEnabled").checked = s.spectrumBaseEnabled !== undefined ? !!s.spectrumBaseEnabled : (legacySpec ?? false);
+    if($("spectrumRefinerEnabled")) $("spectrumRefinerEnabled").checked = s.spectrumRefinerEnabled !== undefined ? !!s.spectrumRefinerEnabled : (legacySpec ?? true);
     if(s.spectrumW !== undefined && $("spectrumW")){
       $("spectrumW").value = s.spectrumW;
       if($("spectrumWVal")) $("spectrumWVal").textContent = parseFloat(s.spectrumW).toFixed(2);
@@ -2341,8 +2344,8 @@ function buildGraph(job){
     });
   }
 
-  // Spectrum Base (Aceleración de difusión para Krea2 / Flux2 / Qwen)
-  if(j.spectrumEnabled){
+  // Spectrum Base (Aceleración de difusión para cualquier arquitectura: Krea2 / Flux / Qwen / MOSS)
+  if(j.spectrumBaseEnabled){
     const warmup = Math.min(4, Math.max(1, Math.floor(j.baseSteps * 0.35)));
     g["swarm_spectrum_base"] = {
       class_type: "SwarmSpectrum",
@@ -2536,8 +2539,8 @@ function buildGraph(job){
     });
   }
 
-  // Spectrum Refiner (Aceleración de difusión para Krea2 / Flux2 / Qwen)
-  if(j.spectrumEnabled){
+  // Spectrum Refiner (Aceleración de difusión para cualquier arquitectura: Krea2 / Flux / Qwen / MOSS)
+  if(j.spectrumRefinerEnabled){
     const warmup = Math.min(3, Math.max(1, Math.floor(j.refinerSteps * 0.35)));
     g["swarm_spectrum_refiner"] = {
       class_type: "SwarmSpectrum",
@@ -3546,6 +3549,16 @@ function applyKreaQwenWorkflow(workflow){
 
   // --- Prefix de archivo ---
   set("filenamePrefix", g[N.SAVE_IMAGE]?.inputs?.filename_prefix);
+
+  // --- Spectrum Base / Refiner ---
+  const spBase = g["swarm_spectrum_base"], spRef = g["swarm_spectrum_refiner"];
+  if($("spectrumBaseEnabled")) $("spectrumBaseEnabled").checked = !!spBase;
+  if($("spectrumRefinerEnabled")) $("spectrumRefinerEnabled").checked = !!spRef;
+  const spNode = spRef || spBase;
+  if(spNode?.inputs){
+    if(spNode.inputs.w != null) set("spectrumW", spNode.inputs.w, (el) => { if($("spectrumWVal")) $("spectrumWVal").textContent = parseFloat(el.value).toFixed(2); });
+    if(spNode.inputs.lam != null) set("spectrumLam", spNode.inputs.lam, (el) => { if($("spectrumLamVal")) $("spectrumLamVal").textContent = parseFloat(el.value).toFixed(2); });
+  }
 
   // --- LoRAs Base / Refiner ---
   const readLoras = (prefix, target) => {
