@@ -10,9 +10,12 @@ Self-contained single-page web UIs (one per model family) that drive a local Com
 |---|---|---|---|---|
 | LTXV | `generar_ltxv.py` | `ltxv` | `LTXV_DMD_OK.json` | 8000 |
 | Krea2 | `generar_krea2.py` | `krea2` | `Krea2_OK.json` | 8001 |
-| MiniMaxH3 | `generar_minimaxh3.py` | `minimaxh3` | see generator | 8002 |
+| MiniMaxH3 | `generar_minimaxh3.py` | `minimaxh3` | `MiniMax_H3_Prewiews_OK.json` | 8002 |
 | MMH3X2 | `generar_mmh3x2.py` | `mmh3x2` | `MMH3X2_4IMG.json` **and** `MMH3X2_4IMG_BLOCKATT.json` (two outputs) | 8003 |
-| KreaQwen | `generar_kreaqwen.py` | `kreaqwen` | see generator | 8004 |
+| KreaQwen | `generar_kreaqwen.py` | `kreaqwen` | `KreaQwen_Native.json` | 8004 |
+| LTXH3 | `generar_ltxh3.py` | `ltxh3` | `LTXH3_LTX_to_H3.json` as `BASE_GRAPH` **plus** `LTXH3_H3_to_LTX.json` as `BASE_GRAPH_H3_LTX` (one output) | 8005 |
+
+Ports come from `config_loader.get_port(<ui>, default)`; when adding a UI, also add it to `UI_PAGES` in `serve.py` (origin allowlist and root redirect).
 
 ## Commands
 
@@ -32,7 +35,7 @@ There are no tests or linters. Verify changes by regenerating the HTML and exerc
 
 **HTML assembly (`generar_common.generate_html`)**: each `generar_*.py` builds a config dict (workflow file, template names, model dirs with include/exclude filters, fallbacks, ports) and calls `generate_html`, which:
 1. Scans model folders (via `config_loader`, following symlinks) into lists of models, LoRAs, VAEs, UNets, CLIPs, interpolation and upscale models, and LUT (`.cube`) files.
-2. Concatenates `base.css` + `<ui>.css`, `common_html.html` + `<ui>_html.html` (with `__SERVER_PANEL__` / `__PROMPT_PANELS__` / `__COMMON_PANELS__` splicing), and the JS as: placeholder constants (`BASE_GRAPH`, `AVAILABLE_*`, `*_UI_PORT`), then `common.js`, then `<ui>.js`.
+2. Concatenates `base.css` + `<ui>.css`, `common_html.html` + `<ui>_html.html` (with `__SERVER_PANEL__` / `__PROMPT_PANELS__` / `__COMMON_PANELS__` splicing), and the JS as: placeholder constants (`BASE_GRAPH`, `AVAILABLE_*`, `*_UI_PORT`, plus any `extra_consts` from the generator config), then `common.js`, then `<ui>.js`.
 3. Inlines the workflow JSON as `BASE_GRAPH` (with `</` escaped) and substitutes the `__PLACEHOLDER__` tokens.
 
 **Runtime JS**: `common.js` must not touch `CONFIG` at top level. Each `<ui>.js` defines `CONFIG` (including `CONFIG.N`, the map from logical roles to node IDs in the embedded workflow), calls `initCommon()`, and at submit time deep-copies `BASE_GRAPH` and patches or injects nodes (e.g. post-FX, refine, interpolation) before POSTing to `/prompt`. **Node IDs in `CONFIG.N` must match the workflow JSON.** When you edit a workflow JSON, check the `N` map and every place that injects nodes. Optional features are left out of the graph when disabled, and image slots without uploads are pruned. Parameters are restored from the metadata of generated files, so new node types need backward-compatible restore logic.
