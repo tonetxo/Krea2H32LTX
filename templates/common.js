@@ -572,6 +572,7 @@ function connectSocket() {
           }
           if(msg.type === 'progress') handleStepProgress(msg.data);
           if(msg.type === 'executing' && CONFIG.onNodeExecuting){
+            if(msg.data?.prompt_id && handledPrompts.has(msg.data.prompt_id)) return;
             try { CONFIG.onNodeExecuting(msg.data); } catch(e){ console.warn("onNodeExecuting error:", e); }
           }
           if(msg.type === 'kj_preview_override'){
@@ -587,6 +588,9 @@ function connectSocket() {
           }
           if(msg.type === 'execution_error') {
               const pid = msg.data && msg.data.prompt_id;
+              if(pid && handledPrompts.has(pid)){
+                return;
+              }
               log(`Error en prompt ${pid || ''}: ${JSON.stringify(msg.data && msg.data.exception_message || msg.data)}`, "l-err");
               // Guard idéntico al de handlePromptDone: si pollFallback ya tiene
               // este prompt en vuelo, dejar que su rama de error haga el avance
@@ -1724,25 +1728,49 @@ async function stopCurrentVideo(){
   processNextBatch();
 }
 
+let _stoppingAll = false;
 async function stopAll(){
+  if(_stoppingAll) return;
+  _stoppingAll = true;
   try {
-    // Interrumpir la ejecución activa en el backend ComfyUI
-    await fetch(server()+"/interrupt", { method:"POST" });
-    // Limpiar toda la cola pendiente en el backend ComfyUI
-    await fetch(server()+"/queue", {
-      method:"POST", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({clear:true})
-    });
-  } catch(e) { /* si falla, igual limpiamos local */ }
-  for(const pid of Object.keys(pendingSeeds)) {
-    discardTimer(pid);
-    handledPrompts.add(pid);
-    delete pendingSeeds[pid];
+    if(currentPromptId){
+      handledPrompts.add(currentPromptId);
+      discardTimer(currentPromptId);
+      delete pendingSeeds[currentPromptId];
+    }
+    for(const pid of Object.keys(pendingSeeds)) {
+      discardTimer(pid);
+      handledPrompts.add(pid);
+      delete pendingSeeds[pid];
+    }
+    // Primero vaciar la cola pendiente en ComfyUI para que el siguiente prompt no
+    // arranque al interrumpir el actual; después enviar /interrupt.
+    try {
+      const rq = await fetch(server()+"/queue", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({clear:true})
+      });
+      if(!rq.ok) log(`⚠️ No se pudo vaciar la cola en ComfyUI (HTTP ${rq.status}).`, "l-warn");
+    } catch(e) {
+      log(`⚠️ Error al vaciar la cola en ComfyUI: ${e.message || e}`, "l-warn");
+    }
+    try {
+      const ri = await fetch(server()+"/interrupt", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:"{}"
+      });
+      if(!ri.ok) log(`⚠️ No se pudo interrumpir ComfyUI (HTTP ${ri.status}).`, "l-warn");
+    } catch(e) {
+      log(`⚠️ Error al interrumpir ComfyUI: ${e.message || e}`, "l-warn");
+    }
+    clearPreview();
+    if(CONFIG.onStopAll) CONFIG.onStopAll();
+    setRun("bad", "Detenido por usuario");
+    log("🛑 Generación detenida.", "l-err");
+    setTimeout(fetchServerQueueStatus, 500);
+  } finally {
+    _stoppingAll = false;
   }
-  clearPreview();
-  if(CONFIG.onStopAll) CONFIG.onStopAll();
-  setRun("bad", "Detenido por usuario");
-  log("🛑 Generación detenida.", "l-err");
 }
 
 // --- ZOOM / PAN / FULLSCREEN (shared) ---

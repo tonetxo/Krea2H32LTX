@@ -1887,22 +1887,47 @@ CONFIG.onStopCurrent = function(pid){
 
 CONFIG.onStopAll = function(){
   // common.js ya interrumpió el backend y vació pendingSeeds; solo estado propio.
+  if(currentPromptId) handledPrompts.add(currentPromptId);
+  currentPromptId = null;
   promptVariantMap = {};
   for(const k of Object.keys(displayedSlots)) delete displayedSlots[k];
   promptSteps = {};
   jobQueue = [];
   activeJob = null;
+  currentBatchIndex = 0;
+  totalBatchSize = 1;
+  jobEnqueuing = false;
+  queueIdleCount = 0;
+  if(stageTimers.ivSeg1){ clearInterval(stageTimers.ivSeg1); stageTimers.ivSeg1 = null; }
+  if(stageTimers.ivSeg2){ clearInterval(stageTimers.ivSeg2); stageTimers.ivSeg2 = null; }
+  if(stageTimers.ivFinal){ clearInterval(stageTimers.ivFinal); stageTimers.ivFinal = null; }
+  for(const id of ["timeSeg1", "timeSeg2", "timeFinal"]){
+    const el = $(id);
+    if(el) el.classList.remove("live");
+  }
+  const grid = $("variantGrid");
+  if(grid){
+    grid.querySelectorAll('.variant-card-generating').forEach(c => c.remove());
+  }
+  if(typeof setChainStage === "function") setChainStage(null);
+  const logEl = $("log");
+  if(logEl){
+    logEl.classList.remove("l-busy");
+    delete logEl.dataset.busyState;
+  }
   updateQueueUI();
 };
 
 let queueIdleCount = 0;
+let jobEnqueuing = false;
+let lastEnqueuedAt = 0;
 function updateQueueUI(){
   const count = jobQueue.length;
   const clearBtn = $("btnClearQueue");
   if(clearBtn) clearBtn.disabled = (count === 0 && !activeJob);
 
   // Auto-recuperación si activeJob quedó huérfano con ComfyUI en reposo
-  if(activeJob && typeof serverQueueState !== "undefined" && serverQueueState.running === 0 && serverQueueState.pending === 0){
+  if(activeJob && !jobEnqueuing && currentPromptId && (Date.now() - lastEnqueuedAt > 6000) && typeof serverQueueState !== "undefined" && serverQueueState.running === 0 && serverQueueState.pending === 0){
     queueIdleCount++;
     if(queueIdleCount >= 2){
       queueIdleCount = 0;
@@ -1922,8 +1947,6 @@ function updateQueueUI(){
     queueIdleCount = 0;
   }
 
-  enableStopButtons(!!activeJob);
-
   // Cálculo de variantes/vídeos pendientes (patrón LTXV/MiniMaxH3)
   const activeRemainingVars = activeJob ? Math.max(1, (totalBatchSize - currentBatchIndex)) : 0;
   const queueVariants = jobQueue.reduce((acc, j) => acc + (j.batchSize || 1), 0);
@@ -1931,6 +1954,9 @@ function updateQueueUI(){
   const serverPending = (typeof serverQueueState !== "undefined" && serverQueueState.pending) ? serverQueueState.pending : 0;
   const serverRunning = (typeof serverQueueState !== "undefined" && serverQueueState.running) ? serverQueueState.running : 0;
   const totalPendingGlobal = totalLocalVideos + serverPending;
+
+  enableStopButtons(!!(activeJob || currentPromptId));
+  if($("btnStopAll")) $("btnStopAll").disabled = !(activeJob || count > 0 || serverRunning > 0 || serverPending > 0);
 
   // Badge total
   const totalNumEl = $("queueTotalNum");
@@ -2915,7 +2941,12 @@ function saveSettings(){
     solH3: getSolH3State(),
     faceRefine: getFaceRefineState(),
     postFx: getPostFxState(),
-    latentRefine: getLatentRefineState()
+    latentRefine: getLatentRefineState(),
+    evolveTarget: $("evolveTarget")?.value || "prompt",
+    evolveMode: $("evolveMode")?.value || "words",
+    evolveStrength: $("evolveStrength")?.value || "10",
+    evolveCount: $("evolveCount")?.value || "4",
+    evolveAuto: !!$("evolveAuto")?.checked
   };
   try {
     localStorage.setItem(MMH3X2_SETTINGS_KEY, JSON.stringify(s));
@@ -3074,6 +3105,15 @@ function restoreSettings(){
       savePostFx(s.postFx);
     }
     if(s.latentRefine) setLatentRefineUI(s.latentRefine);
+    if(s.evolveTarget && $("evolveTarget")) $("evolveTarget").value = s.evolveTarget;
+    if(s.evolveMode && $("evolveMode")) $("evolveMode").value = s.evolveMode;
+    if(s.evolveStrength !== undefined && $("evolveStrength")){
+      $("evolveStrength").value = s.evolveStrength;
+      if($("evolveStrengthVal")) $("evolveStrengthVal").textContent = `${s.evolveStrength}%`;
+    }
+    if(s.evolveCount !== undefined && $("evolveCount")) $("evolveCount").value = s.evolveCount;
+    if(s.evolveAuto !== undefined && $("evolveAuto")) $("evolveAuto").checked = !!s.evolveAuto;
+    if(typeof updateEvolveAutoBadge === "function") updateEvolveAutoBadge();
     updateRefNumberingHint();
 
     return true;
@@ -3132,7 +3172,8 @@ function attachAutoSaveListeners(){
     "audioGuideVolume", "audioUserVolume", "audioNormalizeToggle", "shareRefsToggle", "refImageSize", "img1AnchorFirst", "img2AnchorLast",
     "latentRefineToggle", "latentRefineScale", "latentRefineNet", "latentRefineSharpness", "latentRefineDenoise", "latentRefineSteps",
     "latentRefineUnet", "latentRefineLora", "latentRefineLoraStrength",
-    "enhancerModel", "enhancerMode", "enhancerStyle", "enhancerChainMode", "purgeVram"
+    "enhancerModel", "enhancerMode", "enhancerStyle", "enhancerChainMode", "purgeVram",
+    "evolveTarget", "evolveMode", "evolveStrength", "evolveCount", "evolveAuto"
   ];
     const blockattIds = IS_BLOCKATT ? [
       "h3SparseBackend", "aimdoResidency"
@@ -5909,7 +5950,6 @@ function buildGraph(j){
 
     if(g["25"]?.inputs) g["25"].inputs.images = seg1Images;
     if(g["26"]?.inputs) g["26"].inputs.images = seg1Images;
-    if(g["61"]?.inputs) g["61"].inputs.images = seg1Images;
 
     // El Seg 1 cargado puede ser un _hr refinado o venir de otros megapíxeles; H3InjectVideoLatent
     // exige el tamaño del latente AV del Seg 2, así que se reescala solo para la inyección.
@@ -5942,26 +5982,37 @@ function buildGraph(j){
     seg1NodesToDelete.forEach(id => { delete g[id]; });
     if(!usedSlots.has(1) && g[N.IMG1]) delete g[N.IMG1];
 
-    // Refinado: el Seg 1 cargado no se re-muestrea. El guide del Seg 2 refinado vuelve al
-    // último frame cargado (AddGuide lo redimensiona) y, para el empalme, el Seg 1 se iguala
-    // al tamaño del Seg 2 refinado.
+    // Refinado: el Seg 1 cargado no se re-muestrea; el guide del Seg 2 refinado vuelve al
+    // último frame cargado (AddGuide lo redimensiona).
     if(g[N.LR_SAMPLE_2]){
       lrIds[1].forEach(id => { delete g[id]; });
       lrIds[2].forEach(id => {
         if(g[id]?.inputs?.image?.[0] === N.LR_LAST_1) g[id].inputs.image = [N.LAST_FRAME, 0];
       });
-      g[N.LR_SEG1_MATCH] = {
-        class_type: "ResizeImageMaskNode",
-        inputs: { input: seg1Images, resize_type: "match size", "resize_type.match": [N.LR_DECODE_2, 0], "resize_type.crop": "center", scale_method: "lanczos" },
-        _meta: { title: "Seg 1 cargado → tamaño refinado" }
-      };
-      g[N.LR_LAST_1] = {
-        class_type: "GetImagesFromBatchIndexed",
-        inputs: { indexes: String(-1 - seg1Tail), images: [N.LR_SEG1_MATCH, 0] },
-        _meta: { title: "Último frame Seg 1 (refinado)" }
-      };
-      if(g["61"]?.inputs) g["61"].inputs.images = [N.LR_SEG1_MATCH, 0];
     }
+    // Empalme (61 + 64 + 40): el Seg 1 cargado puede tener distinta resolución que el Seg 2
+    // decodificado (p. ej. Seg 1 _hr refinado y Seg 2 base sin latent upscaler, o distintos
+    // megapíxeles). Igualamos al tamaño del Seg 2 sin tocar 25/26 para conservar la caché
+    // de ComfyUI en el sampler base de Seg 2.
+    const seg2Decode = g[N.LR_SAMPLE_2] ? N.LR_DECODE_2 : N.DECODE_VID_2;
+    g[N.LR_SEG1_MATCH] = {
+      class_type: "ResizeImageMaskNode",
+      inputs: {
+        input: seg1Images,
+        resize_type: "match size",
+        "resize_type.match": [seg2Decode, 0],
+        "resize_type.crop": "center",
+        scale_method: "lanczos"
+      },
+      _meta: { title: g[N.LR_SAMPLE_2] ? "Seg 1 cargado → tamaño refinado" : "Seg 1 cargado → tamaño Seg 2" }
+    };
+    g[N.LR_LAST_1] = {
+      class_type: "GetImagesFromBatchIndexed",
+      inputs: { indexes: String(-1 - seg1Tail), images: [N.LR_SEG1_MATCH, 0] },
+      _meta: { title: g[N.LR_SAMPLE_2] ? "Último frame Seg 1 (refinado)" : "Último frame Seg 1 (empalme)" }
+    };
+    if(g["61"]?.inputs) g["61"].inputs.images = [N.LR_SEG1_MATCH, 0];
+    if(g["64"]?.inputs) g["64"].inputs.images_to_insert = [N.LR_LAST_1, 0];
   }
 
   return sanitizeGraph(g);
@@ -6017,6 +6068,13 @@ async function queueJob(runMode){
     seg1Media: seg1MediaForSeg2 ? { ...seg1MediaForSeg2 } : null,
     prompt: p1 || "",
     prompt2: p2 || "",
+    evolve: $("evolveAuto")?.checked
+      ? {
+          target: $("evolveTarget")?.value || "prompt",
+          mode: $("evolveMode")?.value || "words",
+          strength: parseInt($("evolveStrength")?.value || "10", 10)
+        }
+      : null,
     seg2PromptMode: $("seg2PromptMode")?.value || "direct",
     seg2OllamaModel: $("seg2OllamaModel")?.value || "",
     duration1: parseFloat($("durationSlider1")?.value || "15.0"),
@@ -6103,6 +6161,8 @@ async function queueJob(runMode){
 
 async function startJob(job){
   activeJob = job;
+  jobEnqueuing = true;
+  queueIdleCount = 0;
   updateQueueUI();
   try {
     await ensureSocketConnected();
@@ -6114,16 +6174,20 @@ async function startJob(job){
     job.currentVariantIndex = variantCounter;
     await enqueueJobVariant(job, seedUsed, variantCounter);
   } catch(e){
+    jobEnqueuing = false;
     log(`❌ Error al iniciar tarea: ${e.message}`, "l-err");
     finishCurrentJob();
   }
 }
 
 async function enqueueJobVariant(job, seedUsed, varIdx){
+  jobEnqueuing = true;
+  queueIdleCount = 0;
   try {
     CONFIG.onSeedUpdate(seedUsed);
     currentActiveSamplerSlot = (job.runMode === "seg2_only") ? 2 : 1;
-    const graph = buildGraph({ ...job, seed: seedUsed });
+    const variantJob = applyEvolveToJob(job, varIdx);
+    const graph = buildGraph({ ...variantJob, seed: seedUsed });
 
     // Nueva variante: reset de paneles respetando el modo (en seg2_only se conserva Seg 1)
     resetPreviewPanes(job.runMode);
@@ -6197,7 +6261,7 @@ async function enqueueJobVariant(job, seedUsed, varIdx){
     promptVariantMap[data.prompt_id] = varIdx;
     currentPromptId = data.prompt_id;
     if(!job.isFaceRefineOnly && !job.isInterpolateOnly && !job.isRtxUpscaleOnly && !job.latentRefine?.enabled){
-      lastBaseJob = { ...job, seed: seedUsed, seedMode: "fixed", batchSize: 1 };
+      lastBaseJob = { ...variantJob, evolve: null, seed: seedUsed, seedMode: "fixed", batchSize: 1 };
       if($("btnRefineLast")) $("btnRefineLast").disabled = false;
     }
     promptSteps[data.prompt_id] = "1";
@@ -6214,6 +6278,10 @@ async function enqueueJobVariant(job, seedUsed, varIdx){
       const card = gridErr.querySelector('.variant-card-generating');
       if(card) card.remove();
     }
+  } finally {
+    jobEnqueuing = false;
+    lastEnqueuedAt = Date.now();
+    queueIdleCount = 0;
   }
 }
 
@@ -6609,8 +6677,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  if($("btnStopVideo")) $("btnStopVideo").addEventListener("click", () => { stopCurrentVideo(); });
-  if($("btnStopAll")) $("btnStopAll").addEventListener("click", () => { stopAll(); });
+  // btnStopVideo y btnStopAll ya los registra common.js en initCommon().
   if($("btnClearQueue")) $("btnClearQueue").addEventListener("click", () => {
     jobQueue = [];
     activeJob = null;
@@ -7162,39 +7229,104 @@ window.addEventListener("DOMContentLoaded", () => {
 
 // --- EVOLVE / TRANSMUTAR PROMPT ---
 // EVOLVE_VOCAB, EVOLVE_SYNONYMS y generateEvolved() están en common.js.
+// Los tokens <Picture N>, <Video N>, <d>, </d>, [Shot N], [Language] y los saltos de línea no se transmutan.
+
+function updateEvolveAutoBadge(){
+  const badge = $("evolveAutoBadge");
+  if(badge) badge.style.display = $("evolveAuto")?.checked ? "inline" : "none";
+}
+
+function evolveH3Text(text, evolve){
+  return String(text || "").split(/(<[^>]*>|\[[^\]]*\]|\r?\n)/)
+    .map((part, i) => i % 2 ? part : part.replace(/\S(?:[\s\S]*\S)?/, m => generateEvolved(m, evolve.mode, evolve.strength, 1)[0]))
+    .join("");
+}
+
+function applyEvolveToJob(job, varIdx){
+  if(!job?.evolve || job.isFaceRefineOnly || job.isInterpolateOnly || job.isRtxUpscaleOnly) return job;
+  const target = job.evolve.target || "prompt";
+  const out = { ...job };
+  if((target === "prompt" || target === "both") && job.runMode !== "seg2_only" && (job.prompt || "").trim()){
+    out.prompt = evolveH3Text(job.prompt.trim(), job.evolve);
+    log(`🧬 Var ${varIdx} (Prompt 1): ${out.prompt}`, "l-info");
+  }
+  if((target === "prompt2" || target === "both") && job.runMode !== "seg1_only" && (job.prompt2 || "").trim()){
+    out.prompt2 = evolveH3Text(job.prompt2.trim(), job.evolve);
+    log(`🧬 Var ${varIdx} (Prompt 2): ${out.prompt2}`, "l-info");
+  }
+  return out;
+}
 
 function setupEvolveUI(){
+  let evolveVariants = [];
   makeCollapsible("evolveToggle", "evolveBody");
+  $("evolveAuto")?.addEventListener("change", updateEvolveAutoBadge);
+  updateEvolveAutoBadge();
   $("evolveStrength")?.addEventListener("input", (e) => {
     if($("evolveStrengthVal")) $("evolveStrengthVal").textContent = e.target.value + "%";
   });
   $("btnEvolve")?.addEventListener("click", () => {
-    const targetId = $("evolveTarget")?.value || "prompt";
-    const targetEl = $(targetId);
-    const prompt = (targetEl?.value || "").trim();
-    if(!prompt){
-      log(`⚠️ Escribe texto en ${targetId === "prompt2" ? "Prompt 2" : "Prompt 1"} primero`, "l-err");
-      return;
-    }
+    const target = $("evolveTarget")?.value || "prompt";
     const mode = $("evolveMode")?.value || "words";
     const strength = parseInt($("evolveStrength")?.value || "10", 10);
     const count = parseInt($("evolveCount")?.value || "4", 10) || 4;
-    const variants = generateEvolved(prompt, mode, strength, count);
-    if($("evolveOutput")) $("evolveOutput").value = variants.map((v, i) => `--- Variant ${i + 1} ---\n${v}`).join("\n\n");
-    log(`🧬 ${count} variantes generadas para ${targetId === "prompt2" ? "Prompt 2" : "Prompt 1"} (${mode}, ${strength}%)`, "l-ok");
+    const evolve = { mode, strength };
+    const p1 = ($("prompt")?.value || "").trim();
+    const p2 = ($("prompt2")?.value || "").trim();
+
+    if(target === "both"){
+      if(!p1 && !p2){
+        log("⚠️ Escribe texto en Prompt 1 o Prompt 2 primero", "l-err");
+        return;
+      }
+      evolveVariants = Array.from({ length: count }, () => ({
+        prompt: p1 ? evolveH3Text(p1, evolve) : "",
+        prompt2: p2 ? evolveH3Text(p2, evolve) : ""
+      }));
+      if($("evolveOutput")){
+        $("evolveOutput").value = evolveVariants.map((v, i) => {
+          const parts = [];
+          if(v.prompt) parts.push(`Prompt 1: ${v.prompt}`);
+          if(v.prompt2) parts.push(`Prompt 2: ${v.prompt2}`);
+          return `--- Variant ${i + 1} ---\n${parts.join("\n\n")}`;
+        }).join("\n\n");
+      }
+      log(`🧬 ${count} variantes generadas para Ambos (${mode}, ${strength}%)`, "l-ok");
+      return;
+    }
+
+    const baseText = target === "prompt2" ? p2 : p1;
+    if(!baseText){
+      log(`⚠️ Escribe texto en ${target === "prompt2" ? "Prompt 2" : "Prompt 1"} primero`, "l-err");
+      return;
+    }
+    evolveVariants = Array.from({ length: count }, () => ({
+      [target]: evolveH3Text(baseText, evolve)
+    }));
+    if($("evolveOutput")){
+      $("evolveOutput").value = evolveVariants.map((v, i) => `--- Variant ${i + 1} ---\n${v[target]}`).join("\n\n");
+    }
+    log(`🧬 ${count} variantes generadas para ${target === "prompt2" ? "Prompt 2" : "Prompt 1"} (${mode}, ${strength}%)`, "l-ok");
   });
   $("btnEvolveUse")?.addEventListener("click", () => {
-    const text = ($("evolveOutput")?.value || "").trim();
-    if(!text){ log("⚠️ Genera variantes primero", "l-err"); return; }
-    const first = text.split(/--- Variant \d+ ---/)[1]?.trim() || text.split("\n\n")[0]?.trim();
-    if(first){
-      const targetId = $("evolveTarget")?.value || "prompt";
-      const targetEl = $(targetId);
-      if(targetEl){
-        targetEl.value = first;
-        targetEl.dispatchEvent(new Event("input"));
-        log(`✏️ ${targetId === "prompt2" ? "Prompt 2" : "Prompt 1"} actualizado con la variante #1`, "l-ok");
+    if(!evolveVariants.length){
+      log("⚠️ Genera variantes primero", "l-err");
+      return;
+    }
+    const first = evolveVariants[0];
+    const updated = [];
+    for(const key of ["prompt", "prompt2"]){
+      if(first[key]){
+        const el = $(key);
+        if(el){
+          el.value = first[key];
+          el.dispatchEvent(new Event("input"));
+          updated.push(key === "prompt2" ? "Prompt 2" : "Prompt 1");
+        }
       }
+    }
+    if(updated.length){
+      log(`✏️ ${updated.join(" y ")} actualizado con la variante #1`, "l-ok");
     }
   });
 }
