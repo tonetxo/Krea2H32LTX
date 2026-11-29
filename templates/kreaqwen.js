@@ -2280,7 +2280,7 @@ function buildGraph(job){
   // Selectores vacíos: vaeLatentFamily("") / unetArchFamily("") devuelven "krea2",
   // así que un VAE vacío pasaba la validación de compatibilidad y llegaba a
   // ComfyUI como vae_name '' ("Model in folder 'vae' with filename '' not found").
-  const usesRefiner = j.refinerEnabled && j.comboMode !== "base_only";
+  const usesRefiner = !!j.refinerEnabled;
   const emptySel = [];
   if(!j.baseUnet) emptySel.push("modelo Base");
   if(!j.baseClip) emptySel.push("text encoder Base");
@@ -2296,7 +2296,7 @@ function buildGraph(job){
   if(vaeLatentFamily(j.baseVae) === "vaeutils"){
     throw new Error(`VAE Base no soportado: "${j.baseVae}" es un VAE de upscaling 2x para nodos VAEUtils, no para VAEDecode/SaveImage. Usa ${fallbackVae(famBase)}.`);
   }
-  if(j.refinerEnabled && j.comboMode !== "base_only" && vaeLatentFamily(j.refinerVae) === "vaeutils"){
+  if(usesRefiner && vaeLatentFamily(j.refinerVae) === "vaeutils"){
     throw new Error(`VAE Refiner no soportado: "${j.refinerVae}" es un VAE de upscaling 2x para nodos VAEUtils, no para VAEDecode/SaveImage. Usa ${fallbackVae(famRefiner)}.`);
   }
   if(!clipFitsFamily(j.baseClip, famBase, j.baseUnet)){
@@ -2308,7 +2308,7 @@ function buildGraph(job){
   if(!vaeMatches(j.baseVae, famBase)){
     throw new Error(`VAE Base incompatible: "${j.baseVae}" no decodifica los latentes de ${famLabel(famBase)}. Selecciona ${fallbackVae(famBase)}.`);
   }
-  if(j.refinerEnabled && j.comboMode !== "base_only" && !vaeMatches(j.refinerVae, famRefiner)){
+  if(usesRefiner && !vaeMatches(j.refinerVae, famRefiner)){
     throw new Error(`VAE Refiner incompatible: "${j.refinerVae}" no decodifica los latentes de ${famLabel(famRefiner)}. Selecciona ${fallbackVae(famRefiner)}.`);
   }
 
@@ -2441,7 +2441,7 @@ function buildGraph(job){
   g[N.VAE_BASE].inputs.vae_name = j.baseVae;
 
   // --- MODO SOLO BASE (BYPASS DE UPSCALE Y REFINER) ---
-  if(!j.refinerEnabled || j.comboMode === "base_only"){
+  if(!usesRefiner){
     delete g[N.UPSCALE_LOADER];
     delete g[N.UPSCALE_MODEL];
     delete g[N.IMAGE_SCALE];
