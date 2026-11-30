@@ -3190,15 +3190,36 @@ function addToVariantGallery(media, seedValue, timeText) {
 }
 
 // --- HISTORIAL DE IMÁGENES (IndexedDB; ver createImageHistory en common.js) ---
+// La referencia actual se eligió en el historial: las flechas/swipe del visor de
+// referencia recorren el historial en vez de las variantes.
+let refFromHistory = false;
 const imageHistory = createImageHistory({
   dbName: "kreaqwen_gallery_db",
   gridId: "galleryGrid",
   filePrefix: "kreaqwen_history",
-  onSelect: (dataUrl) => loadRefImage(dataUrl),
+  onSelect: (dataUrl) => { loadRefImage(dataUrl); refFromHistory = true; },
 });
 const addToGallery = imageHistory.add;
 const renderGallery = imageHistory.render;
 const clearGallery = imageHistory.clear;
+
+// Pasa a la miniatura anterior/siguiente del historial (orden de la rejilla, la
+// más reciente primero). Devuelve false si no hay una seleccionada.
+function navigateHistory(dir){
+  const items = [...document.querySelectorAll(`#galleryGrid .gallery-item`)];
+  const cur = items.findIndex(i => i.classList.contains("selected"));
+  if(cur < 0) return false;
+  const next = items[cur + dir];
+  if(next){
+    next.click();
+    next.scrollIntoView({ block: "nearest" });
+  }
+  return true;
+}
+
+function navigateRef(dir){
+  if(!(refFromHistory && navigateHistory(dir))) navigateVariant(dir);
+}
 
 // Callback displayResult de ComfyUI
 CONFIG.displayResult = async function(entry, realSeed, tTotal, promptId){
@@ -3270,9 +3291,13 @@ CONFIG.onStopAll = function(){
 function loadRefImage(url){
   const img = $("refImg"), wrap = $("refWrap"), ph = $("refPlaceholder"), dz = $("refDropzone"), info = $("refInfo");
   if(!img || !wrap) return;
+  refFromHistory = false;
   const newImg = document.createElement("img");
   newImg.id = "refImg";
   newImg.style.cssText = "display:block;max-width:100%;max-height:45vh;width:auto;height:auto;object-fit:contain;user-select:none;-webkit-user-drag:none;pointer-events:none;transform-origin:center center;";
+  // Navegando el historial en pantalla completa: exitFs restaura fsPrev en el
+  // <img> actual, así que el nuevo debe llevarlo o saldría sin estilos.
+  if(document.fullscreenElement === wrap || document.webkitFullscreenElement === wrap) newImg.dataset.fsPrev = newImg.style.cssText;
   img.parentNode.replaceChild(newImg, img);
   if(window.refZoom) window.refZoom.resetZoom();
   newImg.src = url;
@@ -4342,19 +4367,18 @@ function initKreaQwenUI() {
   // Navegación de variantes en pantalla completa del visor principal con flechas del teclado
   document.addEventListener("keydown", (e) => {
     if(_variantFsOverlay) return; // Si el modal de variantes está abierto, él gestiona sus teclas
-    if(!window.outputZoom?.isFullscreen() && !window.refZoom?.isFullscreen()) return;
-    if(e.key === "ArrowLeft"){
-      e.preventDefault();
-      navigateVariant(-1);
-    } else if(e.key === "ArrowRight"){
-      e.preventDefault();
-      navigateVariant(1);
-    }
+    const inRef = window.refZoom?.isFullscreen();
+    if(!window.outputZoom?.isFullscreen() && !inRef) return;
+    if(e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const dir = e.key === "ArrowLeft" ? -1 : 1;
+    if(inRef) navigateRef(dir);
+    else navigateVariant(dir);
   });
 
-  // Swipe táctil en móvil para cambiar de variante en el visor principal
+  // Swipe táctil en móvil para cambiar de variante (o de historial en la referencia)
   window.outputZoom?.onSwipe?.((dir) => navigateVariant(dir));
-  window.refZoom?.onSwipe?.((dir) => navigateVariant(dir));
+  window.refZoom?.onSwipe?.((dir) => navigateRef(dir));
 
   // Dropzone de referencia
   const dz = $("refDropzone"), input = $("refFileInput"), btn = $("btnBrowseRef"), wrap = $("refWrap");
