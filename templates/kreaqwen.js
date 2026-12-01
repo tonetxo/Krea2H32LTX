@@ -3401,7 +3401,9 @@ function updateQwenEditRefStatus(){
 // --- METADATOS DE IMAGEN (cargar parámetros) ---
 // Lee el chunk tEXt "prompt"/"workflow" del PNG (ComfyUI guarda el grafo API en
 // extra_pnginfo) y restaura los controles de KreaQwen.
-function extractWorkflowFromImage(url){
+// opts.fixSeeds: solo «Cargar metadatos» pasa las semillas a «Fija»; al ver o
+// navegar variantes se copia el valor pero se respeta el modo Aleatoria/Fija.
+function extractWorkflowFromImage(url, opts = {}){
   return fetch(url).then(r => r.arrayBuffer()).then(buf => {
     const bytes = new Uint8Array(buf);
     if(bytes.length < 8 || bytes[0] !== 0x89 || bytes[1] !== 0x50) return null;
@@ -3437,7 +3439,7 @@ function extractWorkflowFromImage(url){
         return null;
       }
     }
-    applyKreaQwenWorkflow(workflow);
+    applyKreaQwenWorkflow(workflow, opts);
     return true;
   }).catch(e => { console.warn("No se pudo leer metadatos:", e.message); return null; });
 }
@@ -3445,7 +3447,7 @@ function extractWorkflowFromImage(url){
 // Busca un nodo por su id conocido dentro del grafo API.
 function _gNode(g, id){ return g && g[id]; }
 
-function applyKreaQwenWorkflow(workflow){
+function applyKreaQwenWorkflow(workflow, opts = {}){
   const g = workflow;
   if(!g || typeof g !== "object"){ log("⚠️ Metadatos con formato inesperado.", "l-warn"); return; }
   const applied = [];
@@ -3524,10 +3526,12 @@ function applyKreaQwenWorkflow(workflow){
   set("baseSamplerName", sb.sampler_name); set("baseSchedulerName", sb.scheduler);
   if(sb.seed != null && sb.seed >= 0){
     set("samplerSeed", sb.seed);
-    $("segSamplerFixed")?.classList.add("on");
-    $("segSamplerRandom")?.classList.remove("on");
-    if($("samplerSeed")) $("samplerSeed").disabled = false;
-    applied.push("semilla");
+    if(opts.fixSeeds){
+      $("segSamplerFixed")?.classList.add("on");
+      $("segSamplerRandom")?.classList.remove("on");
+      if($("samplerSeed")) $("samplerSeed").disabled = false;
+      applied.push("semilla");
+    }
   }
   const sr = g[N.SAMPLER_REFINER]?.inputs || {};
   set("refinerSteps", sr.steps); set("refinerCfg", sr.cfg);
@@ -3619,9 +3623,11 @@ function applyKreaQwenWorkflow(workflow){
     const seed = varNode.inputs.seed;
     if(seed != null && seed >= 0){
       set("varianceSeed", seed);
-      $("segVarianceFixed")?.classList.add("on");
-      $("segVarianceRandom")?.classList.remove("on");
-      if($("varianceSeed")) $("varianceSeed").disabled = false;
+      if(opts.fixSeeds){
+        $("segVarianceFixed")?.classList.add("on");
+        $("segVarianceRandom")?.classList.remove("on");
+        if($("varianceSeed")) $("varianceSeed").disabled = false;
+      }
     }
     applied.push("variance");
   }
@@ -3929,6 +3935,306 @@ function getRefImageSrc(){
   const el = $("refImg");
   if(!el || !el.src || el.src === window.location.href) return null;
   return el.src;
+}
+
+// --- RECORTE DE LA IMAGEN DE REFERENCIA ---
+// Editor a pantalla completa: arrastra para dibujar, mueve el rectángulo o tira de
+// sus asas. La proporción puede quedar libre o fijarse (original, la de la
+// resolución base o una estándar). Al aplicar, el recorte sustituye a la referencia
+// y entra en el historial; si la original era PNG se copian sus chunks de texto
+// (workflow/prompt) para que «Cargar metadatos» siga funcionando.
+const CROP_RATIO_KEY = "kreaqwen_crop_ratio";
+const CROP_RATIOS = [
+  ["free", "Libre"], ["orig", "Original"], ["base", "Resolución base"],
+  ["1:1", "1:1"], ["4:3", "4:3"], ["3:2", "3:2"], ["16:9", "16:9"], ["21:9", "21:9"],
+];
+const CROP_MIN = 16;
+let _cropState = null;
+
+function parseRatio(text){
+  const m = /(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)/.exec(text || "");
+  return m ? parseFloat(m[1]) / parseFloat(m[2]) : null;
+}
+
+function cropRatioValue(st){
+  const key = st.ratioSel.value;
+  let r = null;
+  if(key === "orig") r = st.natW / st.natH;
+  else if(key === "base") r = parseRatio($("aspectRatio")?.value);
+  else if(key !== "free") r = parseRatio(key);
+  if(r && st.portrait.checked && key !== "orig" && key !== "base") r = 1 / r;
+  return r;
+}
+
+// Mayor rectángulo de proporción r, centrado en (cx, cy) y dentro de la imagen.
+function cropFitRect(st, r, cx, cy){
+  let w = st.natW, h = st.natH;
+  if(r){ if(w / h > r) w = h * r; else h = w / r; }
+  const x = Math.min(Math.max(cx - w / 2, 0), st.natW - w);
+  const y = Math.min(Math.max(cy - h / 2, 0), st.natH - h);
+  return { x, y, w, h };
+}
+
+function cropLayout(){
+  const st = _cropState;
+  if(!st) return;
+  const sw = st.stage.clientWidth, sh = st.stage.clientHeight;
+  st.scale = Math.min(sw / st.natW, sh / st.natH);
+  st.offX = (sw - st.natW * st.scale) / 2;
+  st.offY = (sh - st.natH * st.scale) / 2;
+  Object.assign(st.img.style, { left: `${st.offX}px`, top: `${st.offY}px`, width: `${st.natW * st.scale}px`, height: `${st.natH * st.scale}px` });
+  cropRender();
+}
+
+function cropRender(){
+  const st = _cropState, c = st.rect;
+  Object.assign(st.box.style, {
+    left: `${st.offX + c.x * st.scale}px`, top: `${st.offY + c.y * st.scale}px`,
+    width: `${c.w * st.scale}px`, height: `${c.h * st.scale}px`,
+  });
+  const w = Math.round(c.w), h = Math.round(c.h);
+  const gcd = (a, b) => b ? gcd(b, a % b) : a;
+  const d = gcd(w, h) || 1;
+  const ratio = (w / d <= 64) ? `${w / d}:${h / d}` : (w / h).toFixed(3);
+  st.info.textContent = `${w} × ${h} px · ${ratio}`;
+}
+
+// Punto del puntero en coordenadas de la imagen original, limitado a sus bordes.
+function cropPoint(e){
+  const st = _cropState, b = st.stage.getBoundingClientRect();
+  const x = (e.clientX - b.left - st.offX) / st.scale;
+  const y = (e.clientY - b.top - st.offY) / st.scale;
+  return { x: Math.min(Math.max(x, 0), st.natW), y: Math.min(Math.max(y, 0), st.natH) };
+}
+
+// Redimensiona desde una esquina fija (ax, ay) hasta el puntero.
+function cropFromCorner(st, ax, ay, px, py, r){
+  const dx = px - ax, dy = py - ay;
+  let w = Math.max(Math.abs(dx), CROP_MIN), h = Math.max(Math.abs(dy), CROP_MIN);
+  if(r){ if(w / h > r) w = h * r; else h = w / r; }
+  const maxW = dx >= 0 ? st.natW - ax : ax, maxH = dy >= 0 ? st.natH - ay : ay;
+  if(r){ const k = Math.min(1, maxW / w, maxH / h); w *= k; h *= k; }
+  else { w = Math.min(w, maxW); h = Math.min(h, maxH); }
+  return { x: dx >= 0 ? ax : ax - w, y: dy >= 0 ? ay : ay - h, w, h };
+}
+
+// Redimensiona desde un lado: con proporción fija el otro eje crece centrado.
+function cropFromEdge(st, s, handle, p, r){
+  const horiz = handle === "e" || handle === "w";
+  if(horiz){
+    const ax = handle === "e" ? s.x : s.x + s.w;
+    let w = Math.max(Math.abs(p.x - ax), CROP_MIN);
+    w = Math.min(w, handle === "e" ? st.natW - ax : ax);
+    let h = s.h;
+    if(r){ h = w / r; if(h > st.natH){ h = st.natH; w = h * r; } }
+    const y = Math.min(Math.max(s.y + s.h / 2 - h / 2, 0), st.natH - h);
+    return { x: handle === "e" ? ax : ax - w, y, w, h };
+  }
+  const ay = handle === "s" ? s.y : s.y + s.h;
+  let h = Math.max(Math.abs(p.y - ay), CROP_MIN);
+  h = Math.min(h, handle === "s" ? st.natH - ay : ay);
+  let w = s.w;
+  if(r){ w = h * r; if(w > st.natW){ w = st.natW; h = w / r; } }
+  const x = Math.min(Math.max(s.x + s.w / 2 - w / 2, 0), st.natW - w);
+  return { x, y: handle === "s" ? ay : ay - h, w, h };
+}
+
+function cropPointerDown(e){
+  const st = _cropState;
+  if(!st || e.button > 0) return;
+  e.preventDefault();
+  const p = cropPoint(e), c = st.rect;
+  const handle = e.target.dataset?.h;
+  if(handle) st.drag = { mode: "resize", handle, start: { ...c } };
+  else if(e.target === st.box) st.drag = { mode: "move", p0: p, start: { ...c } };
+  else st.drag = { mode: "new", ax: p.x, ay: p.y };
+  st.stage.setPointerCapture(e.pointerId);
+}
+
+function cropPointerMove(e){
+  const st = _cropState;
+  if(!st?.drag) return;
+  const p = cropPoint(e), d = st.drag, r = cropRatioValue(st);
+  if(d.mode === "move"){
+    const s = d.start;
+    st.rect = { ...s,
+      x: Math.min(Math.max(s.x + p.x - d.p0.x, 0), st.natW - s.w),
+      y: Math.min(Math.max(s.y + p.y - d.p0.y, 0), st.natH - s.h) };
+  } else if(d.mode === "new"){
+    if(Math.abs(p.x - d.ax) < 3 && Math.abs(p.y - d.ay) < 3) return;
+    st.rect = cropFromCorner(st, d.ax, d.ay, p.x, p.y, r);
+  } else {
+    const s = d.start, h = d.handle;
+    if(h.length === 2){
+      const ax = h.includes("w") ? s.x + s.w : s.x;
+      const ay = h.includes("n") ? s.y + s.h : s.y;
+      st.rect = cropFromCorner(st, ax, ay, p.x, p.y, r);
+    } else {
+      st.rect = cropFromEdge(st, s, h, p, r);
+    }
+  }
+  cropRender();
+}
+
+function cropPointerUp(e){
+  const st = _cropState;
+  if(!st) return;
+  st.drag = null;
+  if(st.stage.hasPointerCapture?.(e.pointerId)) st.stage.releasePointerCapture(e.pointerId);
+}
+
+function cropRatioChanged(){
+  const st = _cropState, c = st.rect;
+  try { localStorage.setItem(CROP_RATIO_KEY, JSON.stringify({ ratio: st.ratioSel.value, portrait: st.portrait.checked })); } catch(_){}
+  const key = st.ratioSel.value;
+  st.portrait.disabled = (key === "free" || key === "orig" || key === "base");
+  const r = cropRatioValue(st);
+  if(r) st.rect = cropFitRect(st, r, c.x + c.w / 2, c.y + c.h / 2);
+  cropRender();
+}
+
+// Copia los chunks de texto (tEXt/iTXt/zTXt) de un PNG original al PNG recortado.
+function pngCopyTextChunks(srcBuf, dstBuf){
+  const src = new Uint8Array(srcBuf), dst = new Uint8Array(dstBuf);
+  const isPng = (b) => b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47;
+  if(!isPng(src) || !isPng(dst)) return dst;
+  const chunks = [];
+  let pos = 8;
+  while(pos + 12 <= src.length){
+    const len = ((src[pos] << 24) | (src[pos+1] << 16) | (src[pos+2] << 8) | src[pos+3]) >>> 0;
+    const type = String.fromCharCode(src[pos+4], src[pos+5], src[pos+6], src[pos+7]);
+    if(type === "tEXt" || type === "iTXt" || type === "zTXt") chunks.push(src.subarray(pos, pos + 12 + len));
+    if(type === "IEND") break;
+    pos += 12 + len;
+  }
+  if(!chunks.length) return dst;
+  const iend = dst.length - 12; // el PNG del canvas termina siempre en IEND
+  const extra = chunks.reduce((n, c) => n + c.length, 0);
+  const out = new Uint8Array(dst.length + extra);
+  out.set(dst.subarray(0, iend), 0);
+  let o = iend;
+  for(const c of chunks){ out.set(c, o); o += c.length; }
+  out.set(dst.subarray(iend), o);
+  return out;
+}
+
+async function applyRefCrop(){
+  const st = _cropState;
+  if(!st) return;
+  const c = st.rect;
+  const x = Math.round(c.x), y = Math.round(c.y);
+  const w = Math.min(Math.round(c.w), st.natW - x), h = Math.min(Math.round(c.h), st.natH - y);
+  const canvas = document.createElement("canvas");
+  canvas.width = w; canvas.height = h;
+  canvas.getContext("2d").drawImage(st.img, x, y, w, h, 0, 0, w, h);
+  const src = st.src;
+  closeRefCrop();
+  try {
+    const blob = await new Promise((res, rej) => canvas.toBlob(b => b ? res(b) : rej(new Error("canvas vacío")), "image/png"));
+    let bytes = new Uint8Array(await blob.arrayBuffer());
+    try { bytes = pngCopyTextChunks(await (await fetch(src)).arrayBuffer(), bytes); }
+    catch(e){ console.warn("Recorte: no se pudieron copiar los metadatos:", e.message); }
+    const dataUrl = await new Promise((res) => {
+      const reader = new FileReader();
+      reader.onload = (ev) => res(ev.target.result);
+      reader.readAsDataURL(new Blob([bytes], { type: "image/png" }));
+    });
+    if(typeof addToGallery === "function") addToGallery(dataUrl);
+    loadRefImage(dataUrl);
+    log(`✂️ Referencia recortada a ${w}×${h} px.`, "l-info");
+  } catch(e){
+    log("❌ Error al recortar: " + e.message, "l-err");
+  }
+}
+
+function cropKeyDown(e){
+  if(!_cropState) return;
+  if(e.key === "Escape"){ e.preventDefault(); e.stopPropagation(); closeRefCrop(); }
+  else if(e.key === "Enter"){ e.preventDefault(); e.stopPropagation(); applyRefCrop(); }
+}
+
+function closeRefCrop(){
+  const st = _cropState;
+  if(!st) return;
+  _cropState = null;
+  window.removeEventListener("resize", cropLayout);
+  document.removeEventListener("keydown", cropKeyDown, true);
+  document.removeEventListener("fullscreenchange", cropLayout);
+  if(document.fullscreenElement === st.overlay) document.exitFullscreen?.().catch(() => {});
+  st.overlay.remove();
+}
+
+async function openRefCrop(){
+  const src = getRefImageSrc();
+  if(!src){ log("⚠️ Primero carga una imagen de referencia", "l-err"); return; }
+  if(_cropState) return;
+  // Si la referencia estaba en pantalla completa, salir: el editor usa la suya.
+  if(document.fullscreenElement) await document.exitFullscreen?.().catch(() => {});
+  const img = new Image();
+  img.className = "crop-img";
+  img.draggable = false;
+  try {
+    img.src = src;
+    await img.decode();
+  } catch(e){ log("❌ No se pudo abrir la imagen para recortar.", "l-err"); return; }
+
+  const overlay = document.createElement("div");
+  overlay.className = "crop-overlay";
+  overlay.innerHTML = `
+    <div class="crop-bar">
+      <span class="crop-title">✂ Recortar referencia</span>
+      <label class="crop-lbl">Proporción
+        <select class="crop-ratio">${CROP_RATIOS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select>
+      </label>
+      <label class="crop-lbl crop-chk"><input type="checkbox" class="crop-portrait"> Vertical</label>
+      <span class="crop-info"></span>
+      <span class="crop-spacer"></span>
+      <button type="button" class="ghost crop-reset" title="Toda la imagen con la proporción elegida">Reiniciar</button>
+      <button type="button" class="ghost crop-cancel" title="Esc">Cancelar</button>
+      <button type="button" class="primary crop-apply" title="Enter">Aplicar recorte</button>
+    </div>
+    <div class="crop-stage">
+      <div class="crop-box">${["nw","n","ne","e","se","s","sw","w"].map(h => `<span class="crop-h crop-h-${h}" data-h="${h}"></span>`).join("")}</div>
+    </div>
+    <div class="crop-hint">Arrastra para dibujar · mueve el rectángulo o tira de sus asas · Enter aplica · Esc cancela</div>`;
+  const stage = overlay.querySelector(".crop-stage");
+  stage.insertBefore(img, stage.firstChild);
+  document.body.appendChild(overlay);
+
+  const st = _cropState = {
+    overlay, stage, img, src,
+    box: overlay.querySelector(".crop-box"),
+    info: overlay.querySelector(".crop-info"),
+    ratioSel: overlay.querySelector(".crop-ratio"),
+    portrait: overlay.querySelector(".crop-portrait"),
+    natW: img.naturalWidth, natH: img.naturalHeight,
+    rect: null, drag: null, scale: 1, offX: 0, offY: 0,
+  };
+  try {
+    const saved = JSON.parse(localStorage.getItem(CROP_RATIO_KEY) || "{}");
+    if(saved.ratio && CROP_RATIOS.some(([v]) => v === saved.ratio)) st.ratioSel.value = saved.ratio;
+    st.portrait.checked = !!saved.portrait;
+  } catch(_){}
+  st.portrait.disabled = ["free", "orig", "base"].includes(st.ratioSel.value);
+  st.rect = cropFitRect(st, cropRatioValue(st), st.natW / 2, st.natH / 2);
+
+  st.ratioSel.addEventListener("change", cropRatioChanged);
+  st.portrait.addEventListener("change", cropRatioChanged);
+  overlay.querySelector(".crop-reset").addEventListener("click", () => {
+    st.rect = cropFitRect(st, cropRatioValue(st), st.natW / 2, st.natH / 2);
+    cropRender();
+  });
+  overlay.querySelector(".crop-cancel").addEventListener("click", closeRefCrop);
+  overlay.querySelector(".crop-apply").addEventListener("click", applyRefCrop);
+  stage.addEventListener("pointerdown", cropPointerDown);
+  stage.addEventListener("pointermove", cropPointerMove);
+  stage.addEventListener("pointerup", cropPointerUp);
+  stage.addEventListener("pointercancel", cropPointerUp);
+  window.addEventListener("resize", cropLayout);
+  document.addEventListener("keydown", cropKeyDown, true);
+  document.addEventListener("fullscreenchange", cropLayout);
+  overlay.requestFullscreen?.().catch(() => {}); // sin permiso queda como capa fija a toda la ventana
+  cropLayout();
 }
 
 // Los presets de Layout MOSS necesitan el tamaño exacto del lienzo (resolución Base).
@@ -4363,6 +4669,7 @@ function initKreaQwenUI() {
 
   window.outputZoom = setupZoomPan("imgWrap", "outputImg", "btnResetZoom", "btnFullscreenImg");
   window.refZoom = setupZoomPan("refWrap", "refImg", "btnResetZoomRef", "btnFullscreenRef");
+  $("btnCropRef")?.addEventListener("click", openRefCrop);
 
   // Navegación de variantes en pantalla completa del visor principal con flechas del teclado
   document.addEventListener("keydown", (e) => {
@@ -4456,7 +4763,7 @@ function initKreaQwenUI() {
     const prev = btn?.textContent;
     if(btn){ btn.disabled = true; btn.textContent = "Leyendo metadatos..."; }
     try {
-      const found = await extractWorkflowFromImage(src);
+      const found = await extractWorkflowFromImage(src, { fixSeeds: true });
       if(found === null) log("ℹ️ Esta imagen no contiene metadatos de workflow.", "l-info");
     } catch(e){
       log("❌ Error leyendo metadatos: " + e.message, "l-err");
