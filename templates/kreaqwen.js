@@ -2767,7 +2767,7 @@ async function postBackend(endpoint, body){
 function mediaUrl(media){
   if(!media) return "";
   const srv = getServerUrl();
-  return `${srv}/view?filename=${encodeURIComponent(media.filename)}&subfolder=${encodeURIComponent(media.subfolder||"")}&type=${encodeURIComponent(media.type||"output")}`;
+  return `${srv}/view?filename=${encodeURIComponent(media.filename)}&subfolder=${encodeURIComponent(media.subfolder||"")}&type=${encodeURIComponent(media.type||"output")}&v=${mediaVersion(media)}`;
 }
 
 // Captura de medios devueltos
@@ -2881,8 +2881,8 @@ function selectVariantByIndex(idx){
   if(idx >= cards.length) idx = 0;
   currentVariantIndex = idx;
   const card = cards[idx];
-  const url = `${server()}/view?filename=${encodeURIComponent(card.dataset.filename)}&subfolder=${encodeURIComponent(card.dataset.subfolder || "")}&type=${encodeURIComponent(card.dataset.type || "output")}`;
-  const mediaData = { filename: card.dataset.filename, subfolder: card.dataset.subfolder || "", type: card.dataset.type || "output" };
+  const url = `${server()}/view?filename=${encodeURIComponent(card.dataset.filename)}&subfolder=${encodeURIComponent(card.dataset.subfolder || "")}&type=${encodeURIComponent(card.dataset.type || "output")}&v=${card.dataset.v || ""}`;
+  const mediaData = { filename: card.dataset.filename, subfolder: card.dataset.subfolder || "", type: card.dataset.type || "output", v: card.dataset.v };
   currentFinalMedia = { media: mediaData, ...mediaData, url };
   showImageView("final");
   extractWorkflowFromImage(url);
@@ -2909,7 +2909,7 @@ function openVariantFullscreen(target){
   } else if(typeof target === "string"){
     initialUrl = target;
     _variantFsIndex = cards.findIndex(c => {
-      const cUrl = `${server()}/view?filename=${encodeURIComponent(c.dataset.filename)}&subfolder=${encodeURIComponent(c.dataset.subfolder || "")}&type=${encodeURIComponent(c.dataset.type || "output")}`;
+      const cUrl = `${server()}/view?filename=${encodeURIComponent(c.dataset.filename)}&subfolder=${encodeURIComponent(c.dataset.subfolder || "")}&type=${encodeURIComponent(c.dataset.type || "output")}&v=${c.dataset.v || ""}`;
       return cUrl === target || (c.dataset.filename && target.includes(encodeURIComponent(c.dataset.filename)));
     });
   }
@@ -2972,7 +2972,7 @@ function openVariantFullscreen(target){
       const fn = c.dataset.filename || "";
       const sf = c.dataset.subfolder || "";
       const tp = c.dataset.type || "output";
-      const u = `${server()}/view?filename=${encodeURIComponent(fn)}&subfolder=${encodeURIComponent(sf)}&type=${encodeURIComponent(tp)}`;
+      const u = `${server()}/view?filename=${encodeURIComponent(fn)}&subfolder=${encodeURIComponent(sf)}&type=${encodeURIComponent(tp)}&v=${c.dataset.v || ""}`;
       img.src = u;
       dl.href = u;
       dl.download = `kreaqwen_${fn || 'variante.png'}`;

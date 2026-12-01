@@ -2080,13 +2080,23 @@ async function imageToResizedBase64(srcUrl, maxSide){
   return resizeFileToBase64(blob, maxSide);
 }
 
+// Marca única por resultado: ComfyUI reutiliza nombres (p. ej. reinicia el contador
+// a _00001_ si se mueven los ficheros de output) y el navegador mostraría la imagen
+// anterior cacheada con la misma URL. La marca se guarda en el propio objeto media
+// para que todas las URLs de un mismo resultado coincidan.
+function mediaVersion(media){
+  if(!media) return "";
+  if(!media.v) media.v = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  return media.v;
+}
+
 function mediaViewUrl(media, extra){
   if(!media) return "";
   const anchor = extra && extra.anchor ? extra.anchor : "";
   const f = encodeURIComponent(media.filename || "");
   const s = encodeURIComponent(media.subfolder || "");
   const t = encodeURIComponent(media.type || "output");
-  return `/view?filename=${f}&subfolder=${s}&type=${t}${anchor}`;
+  return `/view?filename=${f}&subfolder=${s}&type=${t}&v=${mediaVersion(media)}${anchor}`;
 }
 
 async function copySeedToClipboard(seedSpan, seedValue){
@@ -2158,6 +2168,7 @@ function buildVariantCard(grid, box, media, seedValue, timeText, variantIndex, s
   card.dataset.filename = media.filename || "";
   card.dataset.subfolder = media.subfolder || "";
   card.dataset.type = media.type || "output";
+  card.dataset.v = mediaVersion(media);
   if(slot != null) card.dataset.slot = String(slot);
   card.dataset.variantIndex = String(idx);
   if(meta != null){
