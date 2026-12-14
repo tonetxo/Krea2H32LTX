@@ -126,8 +126,8 @@ button:hover{filter:brightness(1.08);}button:disabled{opacity:.4;cursor:not-allo
 .enhancer-row .slider-row input[type=range]{flex:1;}
 .enhancer-output{width:100%;background:var(--panel-2);border:1px solid var(--border);color:var(--text);border-radius:5px;padding:8px 9px;font-family:var(--sans);font-size:13px;outline:none;resize:vertical;min-height:60px;line-height:1.5;}
 .enhancer-output:focus{border-color:var(--accent);}
-.enhancer-actions{display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;}
-.enhancer-actions button{flex:1;min-width:120px;}
+.enhancer-actions{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;}
+.enhancer-actions button{flex:1 1 auto;min-width:0;}
 .modal-overlay{position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.7);z-index:100;display:none;align-items:center;justify-content:center;}
 .modal-overlay.open{display:flex;}
 .modal-content{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:20px;max-width:700px;width:90%;max-height:80vh;overflow-y:auto;}
@@ -355,7 +355,7 @@ button.primary{color:#1d1406;font-weight:650;}
 button.ghost{background:transparent;}
 button:hover{filter:none;border-color:var(--muted-2);}
 button.primary:hover{filter:brightness(1.06);border-color:var(--accent);}
-.btn-mini,.prompt-actions button{font-size:12px;padding:6px 10px;}
+.btn-mini,.prompt-actions button,#enhancerBody button{font-size:12px;padding:6px 10px;min-width:0;}
 .seg{font-size:12.5px;border-radius:4px;}
 .modal-tab{font-size:12px;}
 
@@ -392,6 +392,21 @@ button.primary:hover{filter:brightness(1.06);border-color:var(--accent);}
 .variant-tooltip .vt-title{font-family:var(--sans);text-transform:none;letter-spacing:0;font-size:12px;}
 .variant-upscale-btn:hover{background:var(--accent-dim);}
 .dropzone{border-radius:5px;}
+
+/* Persiana desplegable de log de ComfyUI */
+.comfy-log-wrap{margin-top:8px;border:1px solid var(--border);border-radius:6px;background:var(--panel-2);}
+.comfy-log-header{display:flex;align-items:center;gap:6px;padding:6px 9px;cursor:pointer;user-select:none;font-family:var(--sans);font-size:12px;font-weight:600;color:var(--muted);}
+.comfy-log-header:hover{color:var(--text);}
+.comfy-log-header .arrow{font-size:9px;color:var(--muted-2);transition:transform .2s;}
+.comfy-log-header.open .arrow{transform:rotate(90deg);}
+.comfy-log-status{font-family:var(--mono);font-size:10px;color:var(--muted-2);font-weight:400;}
+.comfy-log-status.live{color:var(--accent);}
+.comfy-log-status.err{color:var(--danger);}
+.comfy-log-actions{margin-left:auto;display:flex;align-items:center;gap:4px;}
+.comfy-log-actions button{padding:2px 7px;font-size:10.5px;min-width:0;flex:none;}
+.comfy-log-body{display:none;border-top:1px solid var(--border);}
+.comfy-log-body.open{display:block;}
+.comfy-log-view{font-family:var(--mono);font-size:10.5px;line-height:1.4;color:var(--muted);background:#141414;padding:8px 10px;min-height:80px;max-height:260px;overflow-y:auto;resize:vertical;white-space:pre-wrap;word-break:break-word;user-select:text;margin:0;border-radius:0 0 5px 5px;}
 
 @media (max-width:920px){
   #imgWrap{padding:8px;}

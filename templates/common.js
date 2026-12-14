@@ -559,6 +559,7 @@ function connectSocket() {
           // execution_success emitidos mientras el WS estaba caído se perdieron:
           // comprobar ya los prompts pendientes en vez de esperar al polling.
           for(const pid of Object.keys(pendingSeeds)) handlePromptDone(pid);
+          if(comfyLogOpen) setComfyLogSubscribed(true);
       };
       socket.onmessage = (event) => {
           if(event.data instanceof Blob || event.data instanceof ArrayBuffer){
@@ -571,6 +572,7 @@ function connectSocket() {
               return;
           }
           if(msg.type === 'progress') handleStepProgress(msg.data);
+          if(msg.type === 'logs') handleComfyLogsMessage(msg.data);
           if(msg.type === 'executing' && CONFIG.onNodeExecuting){
             if(msg.data?.prompt_id && handledPrompts.has(msg.data.prompt_id)) return;
             try { CONFIG.onNodeExecuting(msg.data); } catch(e){ console.warn("onNodeExecuting error:", e); }
@@ -2800,6 +2802,192 @@ function initCommon(){
       }
     });
   }
+
+  initComfyLogDrawer();
+}
+
+// --- VISOR DE LOG DE COMFYUI (persiana desplegable bajo #log) ---
+const COMFY_LOG_MAX_LINES = 400;
+let comfyLogLines = [];
+let comfyLogPartial = false;
+let comfyLogOpen = false;
+let comfyLogPollTimer = null;
+let comfyLogLastWsAt = 0;
+
+function stripAnsi(text){
+  return String(text || "")
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "");
+}
+
+function setComfyLogStatus(text, cls){
+  const el = $("comfyLogStatus");
+  if(!el) return;
+  el.textContent = text ? `(${text})` : "";
+  el.className = "comfy-log-status" + (cls ? " " + cls : "");
+}
+
+function appendComfyLogEntries(entries, replace = false){
+  if(replace){
+    comfyLogLines = [];
+    comfyLogPartial = false;
+  }
+  const list = Array.isArray(entries) ? entries : [];
+  for(const item of list){
+    const raw = typeof item === "string" ? item : (item && item.m != null ? String(item.m) : "");
+    const clean = stripAnsi(raw).replace(/\r\n/g, "\n");
+    if(!clean) continue;
+
+    const parts = clean.split("\n");
+    const endedWithNewline = clean.endsWith("\n");
+    const lastIdx = endedWithNewline ? parts.length - 1 : parts.length;
+
+    for(let i = 0; i < lastIdx; i++){
+      let seg = parts[i];
+      const hadCR = seg.includes("\r");
+      if(hadCR){
+        // Sobreescrituras de barras de progreso (\r): conservar el último estado de la línea
+        const crParts = seg.split("\r");
+        seg = crParts[crParts.length - 1];
+      }
+      if(i === 0 && comfyLogPartial && comfyLogLines.length > 0){
+        if(hadCR){
+          comfyLogLines[comfyLogLines.length - 1] = seg;
+        } else {
+          comfyLogLines[comfyLogLines.length - 1] += seg;
+        }
+      } else {
+        comfyLogLines.push(seg);
+      }
+    }
+    comfyLogPartial = !endedWithNewline;
+  }
+
+  if(comfyLogLines.length > COMFY_LOG_MAX_LINES){
+    comfyLogLines.splice(0, comfyLogLines.length - COMFY_LOG_MAX_LINES);
+  }
+
+  const view = $("comfyLogView");
+  if(view){
+    const nearBottom = replace || (view.scrollHeight - view.scrollTop - view.clientHeight) < 36;
+    view.textContent = comfyLogLines.join("\n");
+    if(nearBottom) view.scrollTop = view.scrollHeight;
+  }
+}
+
+async function setComfyLogSubscribed(enabled){
+  if(typeof CLIENT_ID === "undefined" || !CLIENT_ID) return;
+  try {
+    const base = server();
+    await fetch(`${base}/internal/logs/subscribe`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clientId: CLIENT_ID, enabled: !!enabled }),
+      signal: AbortSignal.timeout(4000),
+    });
+  } catch(_){}
+}
+
+async function fetchComfyLogsRaw(){
+  const base = server();
+  try {
+    let r = await fetch(`${base}/internal/logs/raw`, { signal: AbortSignal.timeout(5000) });
+    if(r.ok){
+      const d = await r.json();
+      appendComfyLogEntries(d?.entries || [], true);
+      setComfyLogStatus("en vivo", "live");
+      return;
+    }
+    // Fallback al endpoint de texto plano si /raw no está disponible
+    r = await fetch(`${base}/internal/logs`, { signal: AbortSignal.timeout(5000) });
+    if(!r.ok) throw new Error(`HTTP ${r.status}`);
+    const txt = await r.json();
+    appendComfyLogEntries(typeof txt === "string" ? [txt] : [], true);
+    setComfyLogStatus("en vivo", "live");
+  } catch(e){
+    setComfyLogStatus("sin conexión", "err");
+    const view = $("comfyLogView");
+    if(view && !comfyLogLines.length){
+      view.textContent = `No se pudieron obtener los logs de ComfyUI (${e.message || e}).`;
+    }
+  }
+}
+
+function handleComfyLogsMessage(data){
+  if(!comfyLogOpen || !data) return;
+  comfyLogLastWsAt = Date.now();
+  setComfyLogStatus("en vivo", "live");
+  if(Array.isArray(data.entries) && data.entries.length){
+    appendComfyLogEntries(data.entries, false);
+  }
+}
+
+function initComfyLogDrawer(){
+  const logEl = $("log");
+  if(!logEl || $("comfyLogWrap")) return;
+
+  const wrap = document.createElement("div");
+  wrap.className = "comfy-log-wrap";
+  wrap.id = "comfyLogWrap";
+  wrap.innerHTML =
+    '<div class="comfy-log-header" id="comfyLogToggle">' +
+      '<span class="arrow">▶</span>' +
+      '<span>Log de ComfyUI</span>' +
+      '<span class="comfy-log-status" id="comfyLogStatus"></span>' +
+      '<span class="comfy-log-actions">' +
+        '<button type="button" class="ghost" id="btnComfyLogRefresh" title="Recargar log de ComfyUI">↻</button>' +
+        '<button type="button" class="ghost" id="btnComfyLogClear" title="Limpiar vista local del log">Limpiar</button>' +
+      '</span>' +
+    '</div>' +
+    '<div class="comfy-log-body" id="comfyLogBody">' +
+      '<pre class="comfy-log-view" id="comfyLogView">Abre para cargar el log de ComfyUI...</pre>' +
+    '</div>';
+
+  logEl.insertAdjacentElement("afterend", wrap);
+
+  const toggle = $("comfyLogToggle");
+  const body = $("comfyLogBody");
+
+  toggle?.addEventListener("click", () => {
+    comfyLogOpen = !comfyLogOpen;
+    toggle.classList.toggle("open", comfyLogOpen);
+    body?.classList.toggle("open", comfyLogOpen);
+    const arrow = toggle.querySelector(".arrow");
+    if(arrow) arrow.textContent = comfyLogOpen ? "▼" : "▶";
+    if(comfyLogOpen){
+      setComfyLogStatus("cargando...", "");
+      fetchComfyLogsRaw();
+      setComfyLogSubscribed(true);
+      clearInterval(comfyLogPollTimer);
+      comfyLogPollTimer = setInterval(() => {
+        if(comfyLogOpen && !document.hidden && (Date.now() - comfyLogLastWsAt) > 4000){
+          fetchComfyLogsRaw();
+        }
+      }, 3000);
+    } else {
+      clearInterval(comfyLogPollTimer);
+      comfyLogPollTimer = null;
+      setComfyLogSubscribed(false);
+    }
+  });
+
+  $("btnComfyLogRefresh")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if(!comfyLogOpen){
+      toggle?.click();
+    } else {
+      setComfyLogStatus("actualizando...", "");
+      fetchComfyLogsRaw();
+    }
+  });
+
+  $("btnComfyLogClear")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    comfyLogLines = [];
+    comfyLogPartial = false;
+    const view = $("comfyLogView");
+    if(view) view.textContent = "";
+  });
 }
 
 // --- DRAG HACIA FUERA (drag-out) ---

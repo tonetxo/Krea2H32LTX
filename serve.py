@@ -205,7 +205,7 @@ def _parse_byte_range(header, total):
 
 
 # Routes that should be proxied to the backend instead of served as files.
-PROXY_PREFIXES = ("/system_stats", "/prompt", "/history", "/upload/image", "/queue", "/interrupt", "/free", "/ltxweb/")
+PROXY_PREFIXES = ("/system_stats", "/prompt", "/history", "/upload/image", "/queue", "/interrupt", "/free", "/ltxweb/", "/internal/logs")
 OLLAMA_PREFIXES = ("/api",)
 LLAMACPP_PREFIXES = ("/llamacpp",)
 WS_PREFIX = "/ws"
@@ -585,6 +585,9 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
 
     def do_POST(self):
         self._dispatch("POST")
+
+    def do_PATCH(self):
+        self._dispatch("PATCH")
 
     def do_OPTIONS(self):
         self._dispatch("OPTIONS")

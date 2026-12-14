@@ -61,9 +61,9 @@
           <div class="enhancer-row">
             <label>Cambios a aplicar <span class="hint">(pulido sobre el resultado; Ctrl+Enter)</span></label>
             <textarea class="enhancer-output" id="enhancerRefineInput" placeholder="p. ej.: que sea de noche, quita el sombrero, plano más cerrado..."></textarea>
-            <div style="display:flex; gap:6px; margin-top:6px;">
-              <button id="btnRefinePrompt" class="primary" style="flex:1;" title="Pule el texto de Resultado LLM (o el prompt si está vacío)">Aplicar al resultado</button>
-              <button id="btnRefineFromPrompt" class="primary" style="flex:1;" title="Pule el prompt actual (p. ej. el restaurado al cargar un vídeo); el resultado va a Resultado LLM">Aplicar al prompt</button>
+            <div class="enhancer-actions">
+              <button id="btnRefinePrompt" class="primary" title="Pule el texto de Resultado LLM (o el prompt si está vacío)">Aplicar al resultado</button>
+              <button id="btnRefineFromPrompt" class="ghost" title="Pule el prompt actual (p. ej. el restaurado al cargar un vídeo); el resultado va a Resultado LLM">Aplicar al prompt</button>
             </div>
           </div>
           <div class="enhancer-actions">
