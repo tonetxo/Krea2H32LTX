@@ -43,7 +43,7 @@ const DIRS = {
            IMG_LATENT: ["12", "video_latent"] },
     h3:  { UNET: "28", LORAS: ["29"], LORA_SINK: ["30", "model"], SHIFT: "30", SPARSE: "42", SPARSE_SINK: ["33", "model"],
            CLIP: "31", VAE_V: "21", VAE_A: "22", COND: "32", GUIDER: "33", SAMPLER_SEL: "34", SIGMAS: "35", NOISE: "36", SAMPLER: "37" },
-    UPS_LOADER: "26", UPS: "27", P1_DEC_V: "19", P1_DEC_A: "20", DEC_V: "38", CREATE: "40", SAVE: "41",
+    UPS_LOADER: "26", UPS: "27", P1_DEC_V: "19", P1_DEC_A: "20", DEC_V: "38", DEC_A: "39", CREATE: "40", SAVE: "41",
   },
   h3_ltx: {
     graph: BASE_GRAPH_H3_LTX,
@@ -53,7 +53,7 @@ const DIRS = {
     ltx: { UNET: "23", LORAS: ["24", "25"], LORA_SINK: ["30", "model"], CLIP: "26", VAE_V: "16", VAE_A: "17",
            POS: "27", NEG: "28", GUIDER: "30", SAMPLER_SEL: "31", SIGMAS: "32", NOISE: "33", SAMPLER: "34",
            IMG_LATENT: ["22", "video_latent"] },
-    UPS_LOADER: "19", UPS: "20", P1_DEC_V: "14", P1_DEC_A: "15", DEC_V: "36", CREATE: "38", SAVE: "39",
+    UPS_LOADER: "19", UPS: "20", P1_DEC_V: "14", P1_DEC_A: "15", DEC_V: "36", DEC_A: "37", CREATE: "38", SAVE: "39",
   },
 };
 // Comunes a ambos grafos.
@@ -167,6 +167,25 @@ function modelsFromGraph(dir, model){
     }),
   };
 }
+function defaultVideoConcat(){
+  return {
+    enabled: false,
+    sectionCount: 2,
+    sections: [{ prompt: "", promptLtx: "", promptH3: "", duration: "", enhanceMode: "text", refineText: "" }],
+    durationUnit: "seconds",
+    h3GuideFrames: 0,
+    llmImage: false,
+    transitionFrames: 12,
+    transitionMode: "crossfade",
+    frameMode: "exclude_overlap",
+    enableColorMatch: true,
+    colorStrength: 0.5,
+    enableTemporalBlend: true,
+    temporalStrength: 0.5,
+    enableAudioFade: true,
+    audioCrossfadeFrames: 8,
+  };
+}
 function defaultState(){
   const g = BASE_GRAPH;
   const opts = g[NC.OPTS].inputs;
@@ -201,6 +220,7 @@ function defaultState(){
     rife: { enabled: false, engine: "rtx", multiplier: 2, model: "rife_v4.26.safetensors" },
     rtx: { enabled: false, engine: "rtx", quality: "HIGHBITRATE_ULTRA", scale: 2, detail: 1.0 },
     postfx: { enabled: false, lut: { enabled: true, name: "", strength: 0.8 }, vignette: { enabled: false, intensity: 0.25 }, grain: { enabled: false, power: 0.15 } },
+    videoConcat: defaultVideoConcat(),
     prefix: "video/LTXH3",
   };
 }
@@ -680,6 +700,8 @@ function renderDirection(){
   renderSampling("ltx"); renderSampling("h3");
   renderLoraHints();
   updateResHint();
+  if(typeof updateVcGuideControl === "function") updateVcGuideControl();
+  if(typeof updateVideoConcatHints === "function") updateVideoConcatHints();
 }
 function setDirection(dir){
   if(dir === state.dir) return;
@@ -878,6 +900,7 @@ function updateResHint(){
   if(!isH3Frames(f)) notes.push("H3 lo ajusta a 17k+5 (válidos para ambos: 73, 209, 345, 481)");
   $("framesHint").textContent = `${(f / FPS).toFixed(2)} s a ${FPS} fps${state.rife.enabled ? ` · ${fps} fps tras interpolar` : ""}${notes.length ? " · " + notes.join(" · ") : ""}`;
   renderAutoTuneHint();
+  if(typeof updateVideoConcatHints === "function") updateVideoConcatHints();
 }
 function setRes(w, h){
   state.width = nearest32(w); state.height = nearest32(h);
@@ -924,6 +947,8 @@ function setPromptMode(mode){
   document.querySelectorAll(".sysprompt-block").forEach(b => b.style.display = mode === "ollama" ? "" : "none");
   const hint = mode === "ollama" ? "(lo rellena Ollama al generar)" : "(se envía tal cual)";
   $("promptLtxHint").textContent = hint; $("promptH3Hint").textContent = hint;
+  if($("vcLlmImageRow")) $("vcLlmImageRow").style.display = mode === "ollama" ? "" : "none";
+  if(typeof renderVcSectionCards === "function") renderVcSectionCards();
   saveState();
 }
 $("segPromptOllama").addEventListener("click", () => setPromptMode("ollama"));
@@ -1108,20 +1133,23 @@ function inputImageDB(){
     req.onerror = () => reject(req.error);
   });
 }
-async function storeInputImage(file){
+async function storeInputImage(file, key = "inputImage"){
   try {
     const db = await inputImageDB();
     const tx = db.transaction("media", "readwrite");
-    if(file) tx.objectStore("media").put(file, "inputImage"); else tx.objectStore("media").delete("inputImage");
-  } catch(e){ console.warn("No se pudo guardar la imagen de inicio:", e); }
+    if(file) tx.objectStore("media").put(file, key); else tx.objectStore("media").delete(key);
+  } catch(e){ console.warn("No se pudo guardar la imagen:", e); }
 }
 async function restoreInputImage(){
   if(new URLSearchParams(window.location.search).get("ref")) return;
   try {
     const db = await inputImageDB();
-    const req = db.transaction("media").objectStore("media").get("inputImage");
+    const store = db.transaction("media").objectStore("media");
+    const req = store.get("inputImage");
     req.onsuccess = () => { if(req.result && !inputImage) handleImageFile(req.result, { restored: true }); };
-  } catch(e){ console.warn("No se pudo recuperar la imagen de inicio:", e); }
+    const reqEnd = store.get("vcFinalEndImage");
+    reqEnd.onsuccess = () => { if(reqEnd.result && !vcFinalEndImage && typeof handleVcFinalEndFile === "function") handleVcFinalEndFile(reqEnd.result, { restored: true }); };
+  } catch(e){ console.warn("No se pudo recuperar la imagen:", e); }
 }
 
 // Hash de 64 bits (cyrb53 sobre los bytes): crypto.subtle no existe en http:// de la LAN.
@@ -1343,13 +1371,14 @@ function lockAudioStream(g, m, model, audio){
   g[m.SAMPLER].inputs.latent_image = [id, 0];
 }
 // Devuelve la pista final, o null si el audio del vídeo es el que genera el modelo.
-function applyExternalAudio(g, d, job){
+function applyExternalAudio(g, d, job, totalFrames){
   const a = job.audio;
   if(a.mode === "none") return null;
+  const effFrames = totalFrames || job.frames;
   const load = slot => {
     if(!a[slot]) return null;
     g[`aud_${slot}_load`] = { class_type: "LoadAudio", inputs: { audio: a[slot].name }, _meta: { title: `Audio externo (${slot})` } };
-    const start = a[slot].start || 0, videoDur = job.frames / FPS;
+    const start = a[slot].start || 0, videoDur = effFrames / FPS;
     g[`aud_${slot}`] = { class_type: "TrimAudioDuration", inputs: { audio: [`aud_${slot}_load`, 0], start_index: start, duration: a[slot].end ? Math.min(a[slot].end - start, videoDur) : videoDur }, _meta: { title: `Recorte de audio (${slot})` } };
     return [`aud_${slot}`, 0];
   };
@@ -1434,6 +1463,684 @@ function saveNode(prefix, videoRef, title){
   return { class_type: "SaveVideo", inputs: { filename_prefix: prefix, format: "auto", "format.codec": "auto", codec: "auto", video: videoRef }, _meta: { title } };
 }
 
+// Encadena secciones 2..N sobre la Sección 1 en LTXH3 (soporta LTX→H3, H3→LTX y pass1Only).
+function appendVideoConcat(g, d, job, ctx){
+  const vc = normalizeVcState(job.videoConcat);
+  if(!vc.enabled || vc.sectionCount < 2) return null;
+
+  const {
+    W, Hh, W2, H2, pass1Only, activeSections, totalFrames,
+    ltxModelRef, h3ModelRef, ltxSigmasRef, h3SigmasRef,
+    cfg1, vCfg, aCfg, h3Smp, audioOut,
+  } = ctx;
+
+  const L = d.ltx, H = d.h3;
+  const overlapFrames = (job.dir === "h3_ltx" && vc.h3GuideFrames > 0)
+    ? snapH3GuideFrames(vc.h3GuideFrames)
+    : 1;
+  const effectiveFrameMode = (vc.frameMode === "include_overlap" && overlapFrames === 1)
+    ? "include_overlap"
+    : "exclude_overlap";
+
+  const videoChunks = [pass1Only ? [d.P1_DEC_V, 0] : [d.DEC_V, 0]];
+  const audioChunks = [pass1Only ? [d.P1_DEC_A, 0] : [d.DEC_A, 0]];
+
+  const finalEndName = job.vcFinalEndImageName || null;
+  if(finalEndName){
+    g.vc_final_end_img = {
+      class_type: "LoadImage",
+      inputs: { image: finalEndName },
+      _meta: { title: "VideoConcat: Final End Image" }
+    };
+    const ltxIsP1 = roleOf(job.dir, "ltx") === "p1";
+    const h3IsP1 = roleOf(job.dir, "h3") === "p1";
+    const needLtx = !pass1Only || ltxIsP1;
+    const needH3 = !pass1Only || h3IsP1;
+    if(needLtx){
+      g.vc_final_end_ltx_scale = {
+        class_type: "ImageScale",
+        inputs: { image: ["vc_final_end_img", 0], upscale_method: "lanczos", width: ltxIsP1 ? W : W2, height: ltxIsP1 ? Hh : H2, crop: "center" },
+        _meta: { title: "Final End Image → LTX" }
+      };
+      g.vc_final_end_ltx_pre = {
+        class_type: "LTXVPreprocess",
+        inputs: { image: ["vc_final_end_ltx_scale", 0], img_compression: 33 },
+        _meta: { title: "Final End Image Preprocess (LTX)" }
+      };
+    }
+    if(needH3){
+      g.vc_final_end_h3_scale = {
+        class_type: "ImageScale",
+        inputs: { image: ["vc_final_end_img", 0], upscale_method: "lanczos", width: h3IsP1 ? W : W2, height: h3IsP1 ? Hh : H2, crop: "center" },
+        _meta: { title: "Final End Image → H3" }
+      };
+    }
+  }
+
+  const ltxClipRef = g[L.CLIP] ? [L.CLIP, 0] : [L.POS, 0];
+  const ltxVaeVRef = [L.VAE_V, 0];
+  const ltxVaeARef = [L.VAE_A, 0];
+  const h3ClipRef = [H.CLIP, 0];
+  const h3VaeVRef = [H.VAE_V, 0];
+  const h3VaeARef = [H.VAE_A, 0];
+  const ltxSamplerSelRef = [L.SAMPLER_SEL, 0];
+  const h3SamplerSelRef = [H.SAMPLER_SEL, 0];
+
+  const isOllama = job.promptMode !== "manual";
+  const contSpLtx = job.sp?.ltx === "graph" ? SP_DEFAULTS.ltx.i2v.prompt : job.spLtx;
+  const contSpH3 = job.sp?.h3 === "graph" ? SP_DEFAULTS.h3.i2v.prompt : job.spH3;
+
+  const h3DecodeNode = (id, samplesRef, title) => {
+    if(h3Smp.tiledDecode){
+      return {
+        class_type: "VAEDecodeTiled",
+        inputs: { samples: samplesRef, vae: h3VaeVRef, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 },
+        _meta: { title: `${title} (Tiled)` }
+      };
+    }
+    return {
+      class_type: "VAEDecode",
+      inputs: { samples: samplesRef, vae: h3VaeVRef },
+      _meta: { title }
+    };
+  };
+
+  for(let idx = 0; idx < activeSections.length; idx++){
+    const sec = activeSections[idx];
+    const secNum = sec.secNum;
+    const p = `vc_s${secNum}`;
+    const isLast = (idx === activeSections.length - 1);
+    const prevVid = videoChunks[videoChunks.length - 1];
+    const secFrames = sec.frames;
+    const secSeed = (typeof job.seed === "number" ? job.seed : 42) + (secNum - 1) * 2;
+
+    // 1. Últimos overlapFrames de la sección previa + limpieza dinámica VRAM
+    g[`${p}_trail`] = {
+      class_type: "ImageFromBatch",
+      inputs: { image: prevVid, batch_index: -overlapFrames, length: overlapFrames },
+      _meta: { title: `Sec ${secNum}: Últimos ${overlapFrames}f previos` }
+    };
+    g[`${p}_cleanup`] = {
+      class_type: "VideoCacheCleanup",
+      inputs: { images: [`${p}_trail`, 0], unload_models: true, free_memory: true, only_if_dynamic: true },
+      _meta: { title: `Sec ${secNum}: Limpieza dinámica VRAM` }
+    };
+    const trailRef = [`${p}_cleanup`, 0];
+
+    let startRef = trailRef;
+    if(overlapFrames > 1){
+      g[`${p}_start`] = {
+        class_type: "ImageFromBatch",
+        inputs: { image: trailRef, batch_index: 0, length: 1 },
+        _meta: { title: `Sec ${secNum}: 1er frame de enlace` }
+      };
+      startRef = [`${p}_start`, 0];
+    }
+
+    // 2. Prompts (Ollama en grafo o manuales por modelo)
+    let ltxPromptInput;
+    let h3PromptInput;
+    if(isOllama){
+      const ideaText = sec.prompt || job.idea || "";
+      g[`${p}_idea`] = {
+        class_type: "PrimitiveStringMultiline",
+        inputs: { value: `CONTINUATION SECTION ${secNum} (continue smoothly from the starting reference frame; do not restart the scene):\n${ideaText}` },
+        _meta: { title: `Sec ${secNum}: Idea` }
+      };
+      let llmImgRef = null;
+      if(vc.llmImage){
+        g[`${p}_llm_img`] = {
+          class_type: "ImageScale",
+          inputs: { image: startRef, upscale_method: "lanczos", width: W, height: Hh, crop: "center" },
+          _meta: { title: `Sec ${secNum}: Imagen para LLM` }
+        };
+        llmImgRef = [`${p}_llm_img`, 0];
+      }
+      const p1Model = d.p1;
+      const p2Model = d.p2;
+      const sysFor = (m) => (m === "ltx" ? contSpLtx : contSpH3);
+      g[`${p}_llm_p1`] = {
+        class_type: "OllamaGenerateV2",
+        inputs: {
+          system: sysFor(p1Model),
+          prompt: [`${p}_idea`, 0],
+          think: false,
+          keep_context: false,
+          format: "text",
+          connectivity: [NC.CONN, 0],
+          options: [NC.OPTS, 0],
+          ...(llmImgRef ? { images: llmImgRef } : {})
+        },
+        _meta: { title: `Sec ${secNum}: Ollama (${MODEL_LABEL[p1Model]})` }
+      };
+      if(!pass1Only){
+        g[`${p}_llm_p2`] = {
+          class_type: "OllamaGenerateV2",
+          inputs: {
+            system: sysFor(p2Model),
+            prompt: [`${p}_idea`, 0],
+            think: false,
+            keep_context: false,
+            format: "text",
+            meta: [`${p}_llm_p1`, 3],
+            ...(llmImgRef ? { images: llmImgRef } : {})
+          },
+          _meta: { title: `Sec ${secNum}: Ollama (${MODEL_LABEL[p2Model]})` }
+        };
+      }
+      if(p1Model === "ltx"){
+        ltxPromptInput = [`${p}_llm_p1`, 0];
+        h3PromptInput = !pass1Only ? [`${p}_llm_p2`, 0] : "";
+      } else {
+        h3PromptInput = [`${p}_llm_p1`, 0];
+        ltxPromptInput = !pass1Only ? [`${p}_llm_p2`, 0] : "";
+      }
+    } else {
+      ltxPromptInput = sec.promptLtx || job.promptLtx || "";
+      h3PromptInput = sec.promptH3 || job.promptH3 || "";
+    }
+
+    // Helper local para construir la mitad LTX (Pass 1 o Pass 2 según w/h)
+    const buildLtxCondAndGuider = (w, h, latentRef, includeEndFrame) => {
+      g[`${p}_ltx_scale`] = {
+        class_type: "ImageScale",
+        inputs: { image: startRef, upscale_method: "lanczos", width: w, height: h, crop: "center" },
+        _meta: { title: `Sec ${secNum}: Imagen → LTX` }
+      };
+      g[`${p}_ltx_pre`] = {
+        class_type: "LTXVPreprocess",
+        inputs: { image: [`${p}_ltx_scale`, 0], img_compression: 33 },
+        _meta: { title: `Sec ${secNum}: LTXV Preprocess` }
+      };
+      if(includeEndFrame && finalEndName){
+        g[`${p}_ltx_i2v`] = {
+          class_type: "LTXVImgToVideoInplaceKJ",
+          inputs: {
+            num_images: "2",
+            "num_images.strength_1": job.i2vStrength,
+            "num_images.index_1": 0,
+            "num_images.image_1": [`${p}_ltx_pre`, 0],
+            "num_images.strength_2": job.i2vStrength,
+            "num_images.index_2": -1,
+            "num_images.image_2": ["vc_final_end_ltx_pre", 0],
+            vae: ltxVaeVRef,
+            latent: latentRef
+          },
+          _meta: { title: `Sec ${secNum}: LTX Img → Video (inicio + fin)` }
+        };
+      } else {
+        g[`${p}_ltx_i2v`] = {
+          class_type: "LTXVImgToVideoInplace",
+          inputs: {
+            vae: ltxVaeVRef,
+            image: [`${p}_ltx_pre`, 0],
+            latent: latentRef,
+            strength: job.i2vStrength,
+            bypass: false
+          },
+          _meta: { title: `Sec ${secNum}: LTX Img → Video (inplace)` }
+        };
+      }
+      g[`${p}_ltx_pos`] = {
+        class_type: "CLIPTextEncode",
+        inputs: { clip: ltxClipRef, text: ltxPromptInput },
+        _meta: { title: `Sec ${secNum}: Prompt LTX-2.5` }
+      };
+      g[`${p}_ltx_cond`] = {
+        class_type: "LTXVConditioning",
+        inputs: {
+          positive: [`${p}_ltx_pos`, 0],
+          negative: cfg1 ? [`${p}_ltx_pos`, 0] : [L.NEG, 0],
+          frame_rate: 24.0
+        },
+        _meta: { title: `Sec ${secNum}: LTXV Conditioning` }
+      };
+      if(cfg1){
+        g[`${p}_ltx_guider`] = {
+          class_type: "BasicGuider",
+          inputs: { model: ltxModelRef, conditioning: [`${p}_ltx_cond`, 0] },
+          _meta: { title: `Sec ${secNum}: LTX Basic Guider` }
+        };
+      } else {
+        g[`${p}_ltx_guider`] = {
+          class_type: "LTXVDualCFGGuider",
+          inputs: {
+            model: ltxModelRef,
+            positive: [`${p}_ltx_cond`, 0],
+            negative: [`${p}_ltx_cond`, 1],
+            video_cfg: vCfg,
+            audio_cfg: aCfg
+          },
+          _meta: { title: `Sec ${secNum}: LTX Dual CFG Guider` }
+        };
+      }
+    };
+
+    if(job.dir === "ltx_h3"){
+      // --- DIRECCIÓN LTX → H3 ---
+      g[`${p}_ltx_empty_v`] = {
+        class_type: "EmptyLTXVLatentVideo",
+        inputs: { width: W, height: Hh, length: secFrames, batch_size: 1 },
+        _meta: { title: `Sec ${secNum}: Empty LTX Video (${secFrames}f)` }
+      };
+      g[`${p}_ltx_empty_a`] = {
+        class_type: "LTXVEmptyLatentAudio",
+        inputs: { audio_vae: ltxVaeARef, frames_number: secFrames, frame_rate: 24, batch_size: 1 },
+        _meta: { title: `Sec ${secNum}: Empty LTX Audio (${secFrames}f)` }
+      };
+      buildLtxCondAndGuider(W, Hh, [`${p}_ltx_empty_v`, 0], isLast && !!finalEndName);
+      g[`${p}_ltx_av`] = {
+        class_type: "LTXVConcatAVLatent",
+        inputs: { video_latent: [`${p}_ltx_i2v`, 0], audio_latent: [`${p}_ltx_empty_a`, 0] },
+        _meta: { title: `Sec ${secNum}: Concat LTX AV` }
+      };
+      g[`${p}_ltx_noise`] = {
+        class_type: "RandomNoise",
+        inputs: { noise_seed: secSeed },
+        _meta: { title: `Sec ${secNum}: Noise LTX` }
+      };
+      g[`${p}_ltx_sampler`] = {
+        class_type: "SamplerCustomAdvanced",
+        inputs: {
+          noise: [`${p}_ltx_noise`, 0],
+          guider: [`${p}_ltx_guider`, 0],
+          sampler: ltxSamplerSelRef,
+          sigmas: ltxSigmasRef,
+          latent_image: [`${p}_ltx_av`, 0]
+        },
+        _meta: { title: `Sec ${secNum}: Sampler LTX (Pase 1)` }
+      };
+      g[`${p}_ltx_sep`] = {
+        class_type: "LTXVSeparateAVLatent",
+        inputs: { av_latent: [`${p}_ltx_sampler`, 0] },
+        _meta: { title: `Sec ${secNum}: Separate LTX AV` }
+      };
+      g[`${p}_ltx_dec_v`] = {
+        class_type: "VAEDecode",
+        inputs: { samples: [`${p}_ltx_sep`, 0], vae: ltxVaeVRef },
+        _meta: { title: `Sec ${secNum}: Decode LTX Video` }
+      };
+      fullTemporalDecode(g, `${p}_ltx_dec_v`, W, Hh, secFrames);
+      g[`${p}_ltx_dec_a`] = {
+        class_type: "LTXVAudioVAEDecode",
+        inputs: { samples: [`${p}_ltx_sep`, 1], audio_vae: ltxVaeARef },
+        _meta: { title: `Sec ${secNum}: Decode LTX Audio` }
+      };
+
+      if(pass1Only){
+        videoChunks.push([`${p}_ltx_dec_v`, 0]);
+        audioChunks.push([`${p}_ltx_dec_a`, 0]);
+      } else {
+        // Puente LTX -> H3 + Upscale + Refinado H3
+        g[`${p}_h3_enc_v`] = {
+          class_type: "VAEEncode",
+          inputs: { pixels: [`${p}_ltx_dec_v`, 0], vae: h3VaeVRef },
+          _meta: { title: `Sec ${secNum}: Puente → H3 Video` }
+        };
+        g[`${p}_h3_enc_a`] = {
+          class_type: "VAEEncodeAudio",
+          inputs: { audio: [`${p}_ltx_dec_a`, 0], vae: h3VaeARef },
+          _meta: { title: `Sec ${secNum}: Puente → H3 Audio` }
+        };
+        g[`${p}_h3_av`] = {
+          class_type: "LTXVConcatAVLatent",
+          inputs: { video_latent: [`${p}_h3_enc_v`, 0], audio_latent: [`${p}_h3_enc_a`, 0] },
+          _meta: { title: `Sec ${secNum}: Pack H3 AV` }
+        };
+        if(isH3LatentUp2D(job.upscaler)){
+          g[`${p}_h3_up`] = h3LatentUpscale2D(job.upscaler, [`${p}_h3_av`, 0], W2, H2, job.upscaleSharpness, `Sec ${secNum}: H3 Latent Upscaler 2D`);
+        } else {
+          g[`${p}_h3_up`] = {
+            class_type: "MiniMaxH3LatentUpscaleWithModel",
+            inputs: { model: [d.UPS_LOADER, 0], samples: [`${p}_h3_av`, 0], width: W2, height: H2 },
+            _meta: { title: `Sec ${secNum}: H3 Latent Upscale 3D` }
+          };
+        }
+        g[`${p}_h3_img`] = {
+          class_type: "ImageScale",
+          inputs: { image: startRef, upscale_method: "lanczos", width: W2, height: H2, crop: "center" },
+          _meta: { title: `Sec ${secNum}: Imagen → H3 (Pase 2)` }
+        };
+        g[`${p}_h3_cond`] = {
+          class_type: "MiniMaxH3ImageToVideo",
+          inputs: {
+            clip: h3ClipRef,
+            vae: h3VaeVRef,
+            prompt: h3PromptInput,
+            width: W2,
+            height: H2,
+            length: secFrames,
+            first_frame: [`${p}_h3_img`, 0]
+          },
+          _meta: { title: `Sec ${secNum}: Conditioning H3 (Pase 2)` }
+        };
+        let h3CondRef = [`${p}_h3_cond`, 0];
+        if(isLast && finalEndName){
+          g[`${p}_h3_guide_end`] = {
+            class_type: "MiniMaxH3AddGuide",
+            inputs: {
+              positive: h3CondRef,
+              vae: h3VaeVRef,
+              latent: [`${p}_h3_up`, 0],
+              image: ["vc_final_end_h3_scale", 0],
+              frame_idx: -1
+            },
+            _meta: { title: `Sec ${secNum}: Final End Image (H3 Pase 2)` }
+          };
+          h3CondRef = [`${p}_h3_guide_end`, 0];
+        }
+        g[`${p}_h3_guider`] = {
+          class_type: "BasicGuider",
+          inputs: { model: h3ModelRef, conditioning: h3CondRef },
+          _meta: { title: `Sec ${secNum}: Guider H3 (Pase 2)` }
+        };
+        g[`${p}_h3_noise`] = {
+          class_type: "RandomNoise",
+          inputs: { noise_seed: secSeed + 1 },
+          _meta: { title: `Sec ${secNum}: Noise H3 (Pase 2)` }
+        };
+        g[`${p}_h3_sampler`] = {
+          class_type: "SamplerCustomAdvanced",
+          inputs: {
+            noise: [`${p}_h3_noise`, 0],
+            guider: [`${p}_h3_guider`, 0],
+            sampler: h3SamplerSelRef,
+            sigmas: h3SigmasRef,
+            latent_image: [`${p}_h3_up`, 0]
+          },
+          _meta: { title: `Sec ${secNum}: Sampler H3 (Pase 2)` }
+        };
+        g[`${p}_h3_dec_v`] = h3DecodeNode(`${p}_h3_dec_v`, [`${p}_h3_sampler`, 0], `Sec ${secNum}: Decode H3 Video`);
+        g[`${p}_h3_dec_a`] = {
+          class_type: "VAEDecodeAudio",
+          inputs: { samples: [`${p}_h3_sampler`, 0], vae: h3VaeARef },
+          _meta: { title: `Sec ${secNum}: Decode H3 Audio` }
+        };
+        videoChunks.push([`${p}_h3_dec_v`, 0]);
+        audioChunks.push([`${p}_h3_dec_a`, 0]);
+      }
+    } else {
+      // --- DIRECCIÓN H3 → LTX ---
+      g[`${p}_h3_img`] = {
+        class_type: "ImageScale",
+        inputs: { image: startRef, upscale_method: "lanczos", width: W, height: Hh, crop: "center" },
+        _meta: { title: `Sec ${secNum}: Imagen → H3 (Pase 1)` }
+      };
+      let h3CondRef;
+      let h3LatentRef;
+      if(overlapFrames > 1){
+        g[`${p}_h3_trail`] = {
+          class_type: "ImageScale",
+          inputs: { image: trailRef, upscale_method: "lanczos", width: W, height: Hh, crop: "center" },
+          _meta: { title: `Sec ${secNum}: H3 Guide (${overlapFrames}f)` }
+        };
+        const ref2vInputs = {
+          clip: h3ClipRef,
+          prompt: h3PromptInput,
+          width: W,
+          height: Hh,
+          length: secFrames,
+          ref_image_size: "match",
+          "ref_images.ref_image_0": [`${p}_h3_img`, 0]
+        };
+        if(isLast && finalEndName){
+          ref2vInputs["ref_images.ref_image_1"] = ["vc_final_end_h3_scale", 0];
+        }
+        g[`${p}_h3_cond`] = {
+          class_type: "MiniMaxH3ReferenceToVideo",
+          inputs: ref2vInputs,
+          _meta: { title: `Sec ${secNum}: H3 Conditioning (R2V Guide)` }
+        };
+        g[`${p}_h3_guide0`] = {
+          class_type: "MiniMaxH3AddGuide",
+          inputs: {
+            positive: [`${p}_h3_cond`, 0],
+            vae: h3VaeVRef,
+            latent: [`${p}_h3_cond`, 1],
+            image: [`${p}_h3_trail`, 0],
+            frame_idx: 0
+          },
+          _meta: { title: `Sec ${secNum}: Ancla H3 Guide (${overlapFrames}f)` }
+        };
+        h3CondRef = [`${p}_h3_guide0`, 0];
+        h3LatentRef = [`${p}_h3_cond`, 1];
+      } else {
+        g[`${p}_h3_cond`] = {
+          class_type: "MiniMaxH3ImageToVideo",
+          inputs: {
+            clip: h3ClipRef,
+            vae: h3VaeVRef,
+            prompt: h3PromptInput,
+            width: W,
+            height: Hh,
+            length: secFrames,
+            first_frame: [`${p}_h3_img`, 0]
+          },
+          _meta: { title: `Sec ${secNum}: H3 Conditioning (I2V)` }
+        };
+        h3CondRef = [`${p}_h3_cond`, 0];
+        h3LatentRef = [`${p}_h3_cond`, 1];
+      }
+      if(isLast && finalEndName){
+        g[`${p}_h3_guide_end`] = {
+          class_type: "MiniMaxH3AddGuide",
+          inputs: {
+            positive: h3CondRef,
+            vae: h3VaeVRef,
+            latent: h3LatentRef,
+            image: ["vc_final_end_h3_scale", 0],
+            frame_idx: -1
+          },
+          _meta: { title: `Sec ${secNum}: Final End Image (H3 Pase 1)` }
+        };
+        h3CondRef = [`${p}_h3_guide_end`, 0];
+      }
+      g[`${p}_h3_guider`] = {
+        class_type: "BasicGuider",
+        inputs: { model: h3ModelRef, conditioning: h3CondRef },
+        _meta: { title: `Sec ${secNum}: Guider H3 (Pase 1)` }
+      };
+      g[`${p}_h3_noise`] = {
+        class_type: "RandomNoise",
+        inputs: { noise_seed: secSeed },
+        _meta: { title: `Sec ${secNum}: Noise H3 (Pase 1)` }
+      };
+      g[`${p}_h3_sampler`] = {
+        class_type: "SamplerCustomAdvanced",
+        inputs: {
+          noise: [`${p}_h3_noise`, 0],
+          guider: [`${p}_h3_guider`, 0],
+          sampler: h3SamplerSelRef,
+          sigmas: h3SigmasRef,
+          latent_image: h3LatentRef
+        },
+        _meta: { title: `Sec ${secNum}: Sampler H3 (Pase 1)` }
+      };
+      g[`${p}_h3_dec_v`] = h3DecodeNode(`${p}_h3_dec_v`, [`${p}_h3_sampler`, 0], `Sec ${secNum}: Decode H3 Video`);
+      g[`${p}_h3_dec_a`] = {
+        class_type: "VAEDecodeAudio",
+        inputs: { samples: [`${p}_h3_sampler`, 0], vae: h3VaeARef },
+        _meta: { title: `Sec ${secNum}: Decode H3 Audio` }
+      };
+
+      if(pass1Only){
+        videoChunks.push([`${p}_h3_dec_v`, 0]);
+        audioChunks.push([`${p}_h3_dec_a`, 0]);
+      } else {
+        // Puente H3 -> LTX + Upscale + Refinado LTX
+        g[`${p}_ltx_enc_v`] = {
+          class_type: "VAEEncode",
+          inputs: { pixels: [`${p}_h3_dec_v`, 0], vae: ltxVaeVRef },
+          _meta: { title: `Sec ${secNum}: Puente → LTX Video` }
+        };
+        let ltxUpLatentRef;
+        if(W2 === W && H2 === Hh){
+          ltxUpLatentRef = [`${p}_ltx_enc_v`, 0];
+        } else {
+          g[`${p}_ltx_up`] = {
+            class_type: "LTXVLatentUpsampler",
+            inputs: { samples: [`${p}_ltx_enc_v`, 0], upscale_model: [d.UPS_LOADER, 0], vae: ltxVaeVRef },
+            _meta: { title: `Sec ${secNum}: LTX Latent Upscaler 2x` }
+          };
+          if(W2 !== W * 2 || H2 !== Hh * 2){
+            g[`${p}_ltx_ups_resize`] = {
+              class_type: "LatentUpscale",
+              inputs: { samples: [`${p}_ltx_up`, 0], upscale_method: "bislerp", width: W2 / 4, height: H2 / 4, crop: "disabled" },
+              _meta: { title: `Sec ${secNum}: Latente LTX → escala final` }
+            };
+            ltxUpLatentRef = [`${p}_ltx_ups_resize`, 0];
+          } else {
+            ltxUpLatentRef = [`${p}_ltx_up`, 0];
+          }
+        }
+        g[`${p}_ltx_enc_a`] = {
+          class_type: "LTXVAudioVAEEncode",
+          inputs: { audio: [`${p}_h3_dec_a`, 0], audio_vae: ltxVaeARef },
+          _meta: { title: `Sec ${secNum}: Puente → LTX Audio` }
+        };
+        buildLtxCondAndGuider(W2, H2, ltxUpLatentRef, isLast && !!finalEndName);
+        g[`${p}_ltx_av`] = {
+          class_type: "LTXVConcatAVLatent",
+          inputs: { video_latent: [`${p}_ltx_i2v`, 0], audio_latent: [`${p}_ltx_enc_a`, 0] },
+          _meta: { title: `Sec ${secNum}: Concat LTX AV (Pase 2)` }
+        };
+        g[`${p}_ltx_noise`] = {
+          class_type: "RandomNoise",
+          inputs: { noise_seed: secSeed + 1 },
+          _meta: { title: `Sec ${secNum}: Noise LTX (Pase 2)` }
+        };
+        g[`${p}_ltx_sampler`] = {
+          class_type: "SamplerCustomAdvanced",
+          inputs: {
+            noise: [`${p}_ltx_noise`, 0],
+            guider: [`${p}_ltx_guider`, 0],
+            sampler: ltxSamplerSelRef,
+            sigmas: ltxSigmasRef,
+            latent_image: [`${p}_ltx_av`, 0]
+          },
+          _meta: { title: `Sec ${secNum}: Sampler LTX (Pase 2)` }
+        };
+        g[`${p}_ltx_sep`] = {
+          class_type: "LTXVSeparateAVLatent",
+          inputs: { av_latent: [`${p}_ltx_sampler`, 0] },
+          _meta: { title: `Sec ${secNum}: Separate LTX AV (Pase 2)` }
+        };
+        g[`${p}_ltx_dec_v`] = {
+          class_type: "VAEDecode",
+          inputs: { samples: [`${p}_ltx_sep`, 0], vae: ltxVaeVRef },
+          _meta: { title: `Sec ${secNum}: Decode LTX Video` }
+        };
+        fullTemporalDecode(g, `${p}_ltx_dec_v`, W2, H2, secFrames);
+        g[`${p}_ltx_dec_a`] = {
+          class_type: "LTXVAudioVAEDecode",
+          inputs: { samples: [`${p}_ltx_sep`, 1], audio_vae: ltxVaeARef },
+          _meta: { title: `Sec ${secNum}: Decode LTX Audio` }
+        };
+        videoChunks.push([`${p}_ltx_dec_v`, 0]);
+        audioChunks.push([`${p}_ltx_dec_a`, 0]);
+      }
+    }
+  }
+
+  // 3. Color Matching encadenado
+  if(vc.enableColorMatch && vc.colorStrength > 0 && videoChunks.length > 1){
+    for(let i = 1; i < videoChunks.length; i++){
+      const secNum = i + 1;
+      const refId = `vc_cm_ref_${secNum}`;
+      g[refId] = {
+        class_type: "ImageFromBatch",
+        inputs: { image: videoChunks[i - 1], batch_index: -overlapFrames, length: overlapFrames },
+        _meta: { title: `Sec ${secNum}: Referencia Color Match` }
+      };
+      const cmMode = (i === videoChunks.length - 1 && finalEndName) ? "fade_out" : "constant";
+      const cmId = `vc_cm_${secNum}`;
+      g[cmId] = {
+        class_type: "VideoColorMatch",
+        inputs: {
+          video: videoChunks[i],
+          reference: [refId, 0],
+          strength: vc.colorStrength,
+          blend_frames: 0,
+          mode: cmMode,
+          source_frames: overlapFrames
+        },
+        _meta: { title: `Sec ${secNum}: Color Match (${cmMode})` }
+      };
+      videoChunks[i] = [cmId, 0];
+    }
+  }
+
+  // 4. Unión de vídeo con crossfade y suavizado temporal
+  let concatVidRef = videoChunks[0];
+  const seamSmoothFrames = Math.max(2, Math.floor(vc.transitionFrames / 2));
+  const seamSmoothStrength = vc.enableTemporalBlend ? vc.temporalStrength : 0.0;
+  for(let i = 1; i < videoChunks.length; i++){
+    const xfId = `vc_xfade_${i}`;
+    g[xfId] = {
+      class_type: "VideoCrossFadeTransition",
+      inputs: {
+        video_a: concatVidRef,
+        video_b: videoChunks[i],
+        transition_frames: overlapFrames,
+        blend_mode: vc.transitionMode,
+        include_overlap: effectiveFrameMode === "include_overlap",
+        seam_smooth_strength: seamSmoothStrength,
+        seam_smooth_frames: seamSmoothFrames
+      },
+      _meta: { title: `Video CrossFade ${i}→${i + 1}` }
+    };
+    concatVidRef = [xfId, 0];
+  }
+
+  // 5. Unión de audio sincronizada (si no hay pista externa "final" que sustituya el audio)
+  let concatAudRef = audioOut || audioChunks[0];
+  if(!audioOut && audioChunks.length > 1){
+    if(effectiveFrameMode === "include_overlap"){
+      for(let i = 1; i < audioChunks.length; i++){
+        const axId = `vc_axfade_${i}`;
+        g[axId] = {
+          class_type: "AudioConcat",
+          inputs: { audio1: concatAudRef, audio2: audioChunks[i], direction: "after" },
+          _meta: { title: `Audio Concat ${i}→${i + 1}` }
+        };
+        concatAudRef = [axId, 0];
+      }
+    } else {
+      const overlapSeconds = overlapFrames / FPS;
+      const crossfadeSeconds = vc.enableAudioFade ? Math.min(vc.audioCrossfadeFrames, overlapFrames) / FPS : 0.0;
+      const trimBSeconds = Math.max(0.0, overlapSeconds - crossfadeSeconds);
+      for(let i = 1; i < audioChunks.length; i++){
+        const axId = `vc_axfade_${i}`;
+        g[axId] = {
+          class_type: "AudioCrossFade",
+          inputs: {
+            audio_a: concatAudRef,
+            audio_b: audioChunks[i],
+            crossfade_samples: vc.enableAudioFade ? 882 : 1,
+            crossfade_seconds: crossfadeSeconds,
+            trim_b_seconds: trimBSeconds
+          },
+          _meta: { title: `Audio CrossFade ${i}→${i + 1}` }
+        };
+        concatAudRef = [axId, 0];
+      }
+    }
+  }
+
+  // 6. Limpieza final VRAM antes de Post-FX / RIFE / RTX SR
+  g.vc_cleanup_final = {
+    class_type: "VideoCacheCleanup",
+    inputs: { images: concatVidRef, unload_models: true, free_memory: true, only_if_dynamic: false },
+    _meta: { title: "VideoConcat: Limpieza final VRAM" }
+  };
+
+  return {
+    videoRef: ["vc_cleanup_final", 0],
+    audioRef: concatAudRef,
+    totalFrames
+  };
+}
+
 function buildGraph(job){
   if(job.onDemand) return buildOnDemandGraph(job);
   const d = DIRS[job.dir];
@@ -1470,7 +2177,12 @@ function buildGraph(job){
     g[L.GUIDER].inputs.video_cfg = vCfg;
     g[L.GUIDER].inputs.audio_cfg = aCfg;
   }
-  const audioOut = applyExternalAudio(g, d, job);
+  const vcStateNorm = job.videoConcat ? normalizeVcState(job.videoConcat) : defaultVideoConcat();
+  const vcActive = !!(vcStateNorm.enabled && vcStateNorm.sectionCount >= 2);
+  const vcSummary = vcActive
+    ? computeVcSections(vcStateNorm, job.dir, job.frames, job.promptMode, job.idea, job.promptLtx, job.promptH3)
+    : null;
+  const audioOut = applyExternalAudio(g, d, job, vcSummary ? vcSummary.totalFrames : job.frames);
   if(job.dir === "h3_ltx") fullTemporalDecode(g, d.DEC_V, W2, H2, job.frames);
   else fullTemporalDecode(g, d.P1_DEC_V, W, Hh, job.frames);
   if(h3Smp.tiledDecode){
@@ -1558,19 +2270,40 @@ function buildGraph(job){
     }
   }
 
-  // Salidas: vídeo del pase 1 (opcional / único) y vídeo final con post-proceso.
+  // Video Concatenation (Multi-sección) + salidas finales con post-proceso.
+  const ltxModelRef = g[L.GUIDER].inputs.model;
+  const h3ModelRef = g[H.GUIDER].inputs.model;
+  const ltxSigmasRef = g[L.SAMPLER].inputs.sigmas;
+  const h3SigmasRef = g[H.SAMPLER].inputs.sigmas;
+  const cfg1 = Math.abs(vCfg - 1.0) < 1e-4 && Math.abs(aCfg - 1.0) < 1e-4;
+  const vcOut = vcActive ? appendVideoConcat(g, d, job, {
+    W, Hh, W2, H2, pass1Only,
+    activeSections: vcSummary.sections,
+    totalFrames: vcSummary.totalFrames,
+    ltxModelRef, h3ModelRef, ltxSigmasRef, h3SigmasRef,
+    cfg1, vCfg, aCfg, h3Smp, audioOut,
+  }) : null;
+
+  // Salidas: vídeo del pase 1 (opcional / único, omitido si VideoConcat) y vídeo final con post-proceso.
   const tag = job.dir === "ltx_h3" ? "L2H" : "H2L";
   const prefix = `${job.prefix}_${tag}`;
-  if(job.savePass1 || pass1Only){
-    // Con "solo pase 1" el pase 1 es el vídeo final: lleva el grading.
-    const p1Images = pass1Only ? appendPost(g, [d.P1_DEC_V, 0], null, null, "p1post", job.postfx, job.seed) : [d.P1_DEC_V, 0];
-    g.p1_create = { class_type: "CreateVideo", inputs: { images: p1Images, audio: audioOut || [d.P1_DEC_A, 0], fps: FPS }, _meta: { title: "Vídeo pase 1" } };
-    g[N.FIRST_SAVE] = saveNode(`${prefix}_p1`, ["p1_create", 0], "Guardar pase 1");
+  if(pass1Only){
+    const rawVid = vcOut ? vcOut.videoRef : [d.P1_DEC_V, 0];
+    const rawAud = vcOut ? vcOut.audioRef : (audioOut || [d.P1_DEC_A, 0]);
+    const p1Images = appendPost(g, rawVid, null, null, "p1post", job.postfx, job.seed);
+    g.p1_create = { class_type: "CreateVideo", inputs: { images: p1Images, audio: rawAud, fps: FPS }, _meta: { title: vcOut ? "Vídeo final (Pase 1 Multi-sección)" : "Vídeo pase 1" } };
+    g[N.FIRST_SAVE] = saveNode(`${prefix}_p1`, ["p1_create", 0], vcOut ? "Guardar multi-sección (pase 1)" : "Guardar pase 1");
     outputs.push(N.FIRST_SAVE);
-  }
-  if(!pass1Only){
-    g[d.CREATE].inputs.images = appendPost(g, [d.DEC_V, 0], job.rife, job.rtx, "post", job.postfx, job.seed);
-    if(audioOut) g[d.CREATE].inputs.audio = audioOut;
+  } else {
+    if(job.savePass1 && !vcOut){
+      g.p1_create = { class_type: "CreateVideo", inputs: { images: [d.P1_DEC_V, 0], audio: audioOut || [d.P1_DEC_A, 0], fps: FPS }, _meta: { title: "Vídeo pase 1" } };
+      g[N.FIRST_SAVE] = saveNode(`${prefix}_p1`, ["p1_create", 0], "Guardar pase 1");
+      outputs.push(N.FIRST_SAVE);
+    }
+    const rawVid = vcOut ? vcOut.videoRef : [d.DEC_V, 0];
+    const rawAud = vcOut ? vcOut.audioRef : audioOut;
+    g[d.CREATE].inputs.images = appendPost(g, rawVid, job.rife, job.rtx, "post", job.postfx, job.seed);
+    if(rawAud) g[d.CREATE].inputs.audio = rawAud;
     g[d.CREATE].inputs.fps = job.rife.enabled ? FPS * job.rife.multiplier : FPS;
     g[N.FINAL_SAVE] = saveNode(prefix, [d.CREATE, 0], "Guardar vídeo final");
     outputs.push(N.FINAL_SAVE);
@@ -1676,6 +2409,7 @@ function stateFromGraph(wf){
   if(latent?.inputs){ s.width = latent.inputs.width; s.height = latent.inputs.height; }
   s.upscaleBy = 2;
   s.audio.mode = "none";
+  s.videoConcat = defaultVideoConcat();
   if(typeof wf[NC.FRAMES]?.inputs?.value === "number") s.frames = wf[NC.FRAMES].inputs.value;
   if(typeof wf[NC.IDEA]?.inputs?.value === "string"){ s.idea = wf[NC.IDEA].inputs.value; s.promptMode = "ollama"; }
   const seed = wf[d[d.p1].NOISE]?.inputs?.noise_seed;
@@ -1688,10 +2422,18 @@ async function applyWorkflow(wf){
   if(!own && !s){ log("⚠️ Este vídeo no es de un workflow LTX⇄H3.", "l-warn"); return false; }
   if(own) applyUiState(own._meta.ltxh3_state);
   else { applyUiState(s); log("ℹ️ Vídeo sin estado LTXH3: restaurados modelos, LoRAs, sigmas, resolución, frames, seed e idea.", "l-info"); }
-  const image = Object.values(wf).find(n => n?.class_type === "LoadImage")?.inputs?.image;
+  const image = wf.img_load?.inputs?.image
+    || Object.entries(wf).find(([id, n]) => id !== "vc_final_end_img" && n?.class_type === "LoadImage")?.[1]?.inputs?.image;
   if(typeof image === "string" && image){
     const parts = image.replace(/\\/g, "/").split("/");
     await loadMediaAsInput({ filename: parts.pop(), subfolder: parts.join("/"), type: "input" }, { restored: true });
+  }
+  const vcEndImage = wf.vc_final_end_img?.inputs?.image;
+  if(typeof vcEndImage === "string" && vcEndImage){
+    const parts = vcEndImage.replace(/\\/g, "/").split("/");
+    await loadVcFinalEndFromComfy({ filename: parts.pop(), subfolder: parts.join("/"), type: "input" });
+  } else if(typeof clearVcFinalEndImage === "function"){
+    clearVcFinalEndImage(true);
   }
   return true;
 }
@@ -1793,6 +2535,7 @@ function renderAll(){
   $("autoTune").checked = state.autoTune !== false;
   $("filenamePrefix").value = state.prefix;
   renderPost();
+  if(typeof setVideoConcatUI === "function") setVideoConcatUI(state.videoConcat);
   renderDirection();
   updateLlmKeepAliveHint();
 }
@@ -1817,6 +2560,7 @@ function snapshotJob(){
     upscaler: s.upscaler[s.dir],
     evolve: s.evolveAuto ? evolveParams() : null,
     inputImage,
+    vcFinalEndImage,
     i2vStrength: s.i2v.strength,
     i2vToLlm: s.i2v.llmImage,
     batchSize: s.batch,
@@ -1849,6 +2593,26 @@ function validateJob(job){
   if(job.audio.mode === "lock" && !job.audio.guide){ log("⚠️ El bloqueo de audio necesita una pista guía.", "l-err"); return false; }
   if(job.audio.mode === "final" && !job.audio.guide && !job.audio.music){ log("⚠️ Carga una pista de audio o desactiva el audio externo.", "l-err"); return false; }
   if(job.audio.mode !== "none" && [job.audio.guide, job.audio.music].some(t => t && t.end && t.end <= (t.start || 0))){ log("⚠️ En el audio, el fin debe ser mayor que el inicio.", "l-err"); return false; }
+  if(job.videoConcat?.enabled){
+    if(job.audio.mode === "lock"){
+      log("⚠️ El bloqueo de audio (lock) no es compatible con Video Concatenation; usa \"Sin audio externo\" o \"Pista final\".", "l-err");
+      return false;
+    }
+    const guide = (job.dir === "h3_ltx") ? snapH3GuideFrames(job.videoConcat.h3GuideFrames) : 0;
+    if(guide > 0){
+      const vcSummary = computeVcSections(job.videoConcat, job.dir, job.frames, job.promptMode, job.idea, job.promptLtx, job.promptH3);
+      if(job.frames <= guide || vcSummary.sections.some(s => s.frames <= guide)){
+        log(`⚠️ Todas las secciones deben durar más que H3 Guide Frames (${guide}f).`, "l-err");
+        return false;
+      }
+    }
+    if(job.promptMode === "manual" && (!job.pass1Only || DIRS[job.dir].p1 === "h3")){
+      const vcSummary = computeVcSections(job.videoConcat, job.dir, job.frames, job.promptMode, job.idea, job.promptLtx, job.promptH3);
+      if(vcSummary.sections.some(s => s.promptH3 && !s.promptH3.includes("<Picture 1>"))){
+        log("⚠️ Alguna continuación manual en MiniMax H3 no menciona <Picture 1>: H3 ignorará el enlace visual.", "l-warn");
+      }
+    }
+  }
   // Sin "<Picture 1>" en el texto, H3 trata el pase como texto a vídeo e ignora el primer frame.
   if(job.inputImage && job.promptMode === "manual" && !job.promptH3.includes("<Picture 1>")){
     log("⚠️ Hay imagen de inicio pero el prompt de H3 no menciona <Picture 1>: H3 la ignorará. Empieza con \"For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\"", "l-warn");
@@ -1908,6 +2672,11 @@ async function startJob(job){
     if(job.inputImage){
       uploadInProgress = true;
       try { job.image = (await uploadInputImage(job.inputImage)).name; }
+      finally { uploadInProgress = false; }
+    }
+    if(job.videoConcat?.enabled && job.vcFinalEndImage){
+      uploadInProgress = true;
+      try { job.vcFinalEndImageName = (await uploadInputImage(job.vcFinalEndImage)).name; }
       finally { uploadInProgress = false; }
     }
     totalBatchSize = job.batchSize || 1;
@@ -2056,7 +2825,10 @@ function renderAudio(){
     if(cur && player.dataset.name !== cur.name){ player.src = mediaViewUrl({ filename: cur.name, subfolder: "", type: "input" }); player.dataset.name = cur.name; }
     if(!cur && player.dataset.name){ player.removeAttribute("src"); delete player.dataset.name; }
   }
+  if($("vcLlmImageRow")) $("vcLlmImageRow").style.display = state.promptMode === "ollama" ? "" : "none";
+  if(typeof updateVideoConcatHints === "function") updateVideoConcatHints();
 }
+$("audioMode").addEventListener("change", e => { state.audio.mode = e.target.value; renderAudio(); saveState(); });
 async function uploadAudioFile(slot, file){
   if(file.type && !/^audio\//.test(file.type)){ log("⚠️ Solo se admiten archivos de audio.", "l-warn"); return; }
   const ext = (file.name.match(/\.([a-z0-9]+)$/i)?.[1] || "wav").toLowerCase();
@@ -2070,7 +2842,6 @@ async function uploadAudioFile(slot, file){
     log(`🎵 Audio cargado: ${file.name}`, "l-ok");
   } catch(e){ log("❌ No se pudo subir el audio: " + e.message, "l-err"); }
 }
-$("audioMode").addEventListener("change", e => { state.audio.mode = e.target.value; renderAudio(); saveState(); });
 $("audioMusicDb").addEventListener("input", e => { state.audio.musicDb = parseInt(e.target.value, 10); $("audioMusicDbVal").textContent = `${state.audio.musicDb} dB`; saveState(); });
 for(const slot of Object.keys(AUDIO_SLOTS)){
   const dz = document.querySelector(`[data-audio-dz="${slot}"]`), input = dz.querySelector("input");
@@ -2081,6 +2852,889 @@ for(const slot of Object.keys(AUDIO_SLOTS)){
   dz.addEventListener("drop", e => { e.preventDefault(); dz.classList.remove("drag"); if(e.dataTransfer.files[0]) uploadAudioFile(slot, e.dataTransfer.files[0]); });
   document.querySelector(`[data-audio-del="${slot}"]`).addEventListener("click", () => { state.audio[slot] = null; renderAudio(); saveState(); });
   for(const field of ["start", "end"]) document.querySelector(`[data-audio-${field}="${slot}"]`).addEventListener("change", e => { state.audio[slot][field] = parseFloat(e.target.value) || (field === "start" ? 0 : null); saveState(); });
+}
+
+// --- VIDEO CONCATENATION (MULTI-SECCIÓN) ---
+const VIDEOCONCAT_MAX_SECTIONS = 32;
+let vcFinalEndImage = null;
+
+const VC_ENHANCE_IDEA_SYSTEM = `You are a creative director writing the NEXT scene beat of a continuous audiovisual video.
+You receive the previous section's idea/description and the user's draft or direction for this continuation section.
+Write 2 to 4 vivid sentences in English continuing seamlessly from the exact moment the previous section ended: describe subjects, observable physical actions in chronological order, camera movement, lighting/environment evolution, and sound effects/dialogue.
+Maintain strict continuity of characters, outfits, setting, and visual style; do NOT restart the story from scratch.
+If a TARGET FINAL END IMAGE is attached, guide the beat so the section converges smoothly toward that closing composition.
+Output ONLY the rewritten scene idea in English (no prefaces, no headings, no tags).`;
+
+const VC_REFINE_IDEA_SYSTEM = `You are an editor refining the scene description of a continuation section in a multi-section video.
+You receive the PREVIOUS SECTION idea (continuity context), the CURRENT SECTION idea, and REQUESTED CHANGES.
+Rewrite ONLY the CURRENT SECTION idea applying the changes while preserving continuity (subjects, clothing, setting, style).
+Respond in the same language as the current section idea and output ONLY the revised text.`;
+
+const VC_ENHANCE_LTX_SYSTEM = `You are an expert Video Prompt Engineer for LTX-2.5 multi-section continuations.
+Continue directly from the end of the previous section without restarting.
+Write ONE cohesive, dense English paragraph covering framing, visual continuity (subjects, wardrobe, setting, lighting), chronological physical action, camera movement, and positive diegetic audio/foley cues at the end.
+If a TARGET FINAL END IMAGE is attached, guide the action and camera framing to converge toward that final image.
+Output ONLY the single English paragraph (no headings, lists, or <Picture 1> tags).`;
+
+const VC_ENHANCE_H3_SYSTEM = `You are an expert video prompt director for MiniMax H3 Image-to-Video with Audio (I2VA) multi-section continuations.
+In MiniMax H3, <Picture 1> is the exact visual anchor frame (or trailing motion clip) from the end of the previous section.
+Maintain strict continuity with the previous section; do NOT restart the scene. If a TARGET FINAL END IMAGE is attached, converge toward it cleanly.
+Output strictly in this official format with no markdown or commentary:
+
+For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.
+
+integrated_multimodal_description: [Shot 1] <Visual style>, <shot framing> from <Picture 1>, <camera motion> as <chronological physical action continuing from the previous section>.
+
+overall_soundscape: <1-3 English sentences of ambient audio and foley>.
+
+non_diegetic_music: <1-2 English sentences of background score, or N/A>.`;
+
+const VC_REFINE_MODEL_SYSTEM = `You are an expert editor of prompts for a multi-section hybrid video continuation.
+You receive the target model format (LTX-2.5 single paragraph OR MiniMax H3 structured with <Picture 1>), PREVIOUS SECTION prompt for continuity, CURRENT SECTION prompt, and REQUESTED CHANGES.
+Rewrite ONLY the CURRENT SECTION prompt applying the requested changes while keeping visual continuity and preserving the model's required structure.
+Output ONLY the revised prompt text.`;
+
+function alignLtxFrames(n){
+  const raw = Math.max(9, Math.round(n));
+  const rem = (raw - 1) % 8;
+  return rem === 0 ? raw : raw + (8 - rem);
+}
+
+function snapH3GuideFrames(n){
+  const v = parseInt(n, 10) || 0;
+  return v < 5 ? 0 : Math.min(107, v - ((v - 5) % 17));
+}
+
+function resolveVcSectionFrames(rawDur, unit, sec1Frames){
+  const s = String(rawDur ?? "").trim();
+  if(!s) return sec1Frames;
+  const num = parseFloat(s);
+  if(!isFinite(num) || num <= 0) return sec1Frames;
+  if(unit === "frames"){
+    return alignLtxFrames(Math.min(10000, Math.round(num)));
+  }
+  return alignLtxFrames(Math.min(10000, Math.round(num * FPS)));
+}
+
+function parseVcPipePrompts(raw){
+  if(!raw || typeof raw !== "string") return [];
+  return raw.split("|||").map(p => p.trim()).filter(Boolean).slice(0, VIDEOCONCAT_MAX_SECTIONS - 1);
+}
+
+function normalizeVcSectionItem(item){
+  if(!item || typeof item !== "object"){
+    return { prompt: "", promptLtx: "", promptH3: "", duration: "", enhanceMode: "text", refineText: "" };
+  }
+  return {
+    prompt: typeof item.prompt === "string" ? item.prompt : "",
+    promptLtx: typeof item.promptLtx === "string" ? item.promptLtx : "",
+    promptH3: typeof item.promptH3 === "string" ? item.promptH3 : "",
+    duration: item.duration != null ? String(item.duration) : "",
+    enhanceMode: item.enhanceMode === "vision" ? "vision" : "text",
+    refineText: typeof item.refineText === "string" ? item.refineText : "",
+  };
+}
+
+function normalizeVcState(raw){
+  const base = { ...defaultVideoConcat(), ...(raw && typeof raw === "object" ? raw : {}) };
+  base.enabled = !!base.enabled;
+  base.sectionCount = Math.max(2, Math.min(VIDEOCONCAT_MAX_SECTIONS, parseInt(base.sectionCount, 10) || 2));
+  base.durationUnit = base.durationUnit === "frames" ? "frames" : "seconds";
+  base.h3GuideFrames = snapH3GuideFrames(base.h3GuideFrames);
+  base.llmImage = !!base.llmImage;
+  base.transitionFrames = Math.max(1, Math.min(60, parseInt(base.transitionFrames, 10) || 12));
+  base.transitionMode = ["crossfade", "fade_to_black", "fade_to_white", "dissolve"].includes(base.transitionMode)
+    ? base.transitionMode : "crossfade";
+  base.frameMode = base.frameMode === "include_overlap" ? "include_overlap" : "exclude_overlap";
+  base.enableColorMatch = base.enableColorMatch !== false;
+  base.colorStrength = isFinite(parseFloat(base.colorStrength)) ? Math.max(0, Math.min(1, parseFloat(base.colorStrength))) : 0.5;
+  base.enableTemporalBlend = base.enableTemporalBlend !== false;
+  base.temporalStrength = isFinite(parseFloat(base.temporalStrength)) ? Math.max(0, Math.min(1, parseFloat(base.temporalStrength))) : 0.5;
+  base.enableAudioFade = base.enableAudioFade !== false;
+  base.audioCrossfadeFrames = Math.max(1, Math.min(60, parseInt(base.audioCrossfadeFrames, 10) || 8));
+  const arr = Array.isArray(base.sections) ? base.sections.map(normalizeVcSectionItem) : [];
+  while(arr.length < base.sectionCount - 1){
+    arr.push(normalizeVcSectionItem(null));
+  }
+  base.sections = arr;
+  return base;
+}
+
+function computeVcSections(rawVc, dir, sec1Frames, promptMode, ideaFallback, ltxFallback, h3Fallback){
+  const vc = normalizeVcState(rawVc);
+  const count = Math.max(0, vc.sectionCount - 1);
+  const overlap = (dir === "h3_ltx" && vc.h3GuideFrames > 0) ? vc.h3GuideFrames : 1;
+  const effFrameMode = (vc.frameMode === "include_overlap" && overlap === 1) ? "include_overlap" : "exclude_overlap";
+  let prevIdea = (ideaFallback || "").trim();
+  let prevLtx = (ltxFallback || "").trim();
+  let prevH3 = (h3Fallback || "").trim();
+  let totalFrames = sec1Frames;
+  const sections = [];
+  for(let i = 0; i < count; i++){
+    const item = vc.sections[i] || normalizeVcSectionItem(null);
+    const ownIdea = (item.prompt || "").trim();
+    const effIdea = ownIdea || prevIdea;
+    if(effIdea) prevIdea = effIdea;
+
+    const ownLtx = (item.promptLtx || "").trim();
+    const effLtx = ownLtx || prevLtx;
+    if(effLtx) prevLtx = effLtx;
+
+    const ownH3 = (item.promptH3 || "").trim();
+    const effH3 = ownH3 || prevH3;
+    if(effH3) prevH3 = effH3;
+
+    const frames = resolveVcSectionFrames(item.duration, vc.durationUnit, sec1Frames);
+    totalFrames += effFrameMode === "include_overlap" ? frames : (frames - overlap);
+    sections.push({
+      index: i,
+      secNum: i + 2,
+      prompt: effIdea,
+      ownPrompt: ownIdea,
+      promptLtx: effLtx,
+      ownPromptLtx: ownLtx,
+      promptH3: effH3,
+      ownPromptH3: ownH3,
+      frames,
+    });
+  }
+  return { sections, totalFrames, overlap, effectiveFrameMode: effFrameMode };
+}
+
+function updateVcDimmedRows(){
+  const cmRow = $("vcEnableColorMatch")?.closest(".vc-check-row");
+  if(cmRow) cmRow.classList.toggle("vc-dimmed", !$("vcEnableColorMatch")?.checked);
+  const tbRow = $("vcEnableTemporalBlend")?.closest(".vc-check-row");
+  if(tbRow) tbRow.classList.toggle("vc-dimmed", !$("vcEnableTemporalBlend")?.checked);
+  const afRow = $("vcEnableAudioFade")?.closest(".vc-check-row");
+  if(afRow) afRow.classList.toggle("vc-dimmed", !$("vcEnableAudioFade")?.checked);
+}
+
+function updateVcGuideControl(){
+  const isH2L = state.dir === "h3_ltx";
+  const sel = $("vcH3GuideFrames");
+  const hint = $("vcH3GuideHint");
+  if(sel) sel.disabled = !isH2L;
+  if(hint){
+    hint.textContent = isH2L
+      ? "Ancla los últimos N frames de la sección anterior en el pase 1 H3 (MiniMaxH3AddGuide). Reemplaza al solape de 1 frame."
+      : "Solo disponible en dirección H3 → LTX (cuando MiniMax H3 genera el pase 1). En LTX → H3 se usa siempre 1 frame.";
+  }
+}
+
+function updateVideoConcatHints(){
+  const st = normalizeVcState(state.videoConcat);
+  state.videoConcat = st;
+  const sec1Frames = alignLtxFrames(state.frames || 73);
+  const summary = computeVcSections(
+    st,
+    state.dir,
+    sec1Frames,
+    state.promptMode,
+    $("prompt")?.value || state.idea || "",
+    state.promptLtx,
+    state.promptH3
+  );
+
+  if($("vcSectionsBadge")){
+    const cont = st.sectionCount - 1;
+    $("vcSectionsBadge").textContent = `(Vídeo 1 + ${cont} ${cont === 1 ? "continuación" : "continuaciones"})`;
+  }
+  if($("vcSectionCountVal")) $("vcSectionCountVal").textContent = String(st.sectionCount);
+
+  const fmSel = $("vcFrameMode");
+  const fmHint = $("vcFrameModeHint");
+  if(fmSel){
+    const incOpt = fmSel.querySelector('option[value="include_overlap"]');
+    if(incOpt) incOpt.disabled = summary.overlap > 1;
+    if(summary.overlap > 1 && fmSel.value === "include_overlap"){
+      fmSel.value = "exclude_overlap";
+      st.frameMode = "exclude_overlap";
+    }
+  }
+  if(fmHint){
+    fmHint.textContent = summary.overlap > 1
+      ? `H3 Guide Frames = ${summary.overlap}f: se usa exclude_overlap para no repetir frames en las uniones.`
+      : "exclude_overlap evita repetir el frame de enlace; include_overlap lo conserva.";
+  }
+
+  const shortWarnings = [];
+  if(state.audio?.mode === "lock" && st.enabled){
+    shortWarnings.push("Audio externo 'Bloqueo' no es compatible con Video Concatenation (usa Sin audio o Pista final).");
+  }
+  if(state.dir === "h3_ltx" && st.h3GuideFrames > 0){
+    if(sec1Frames <= st.h3GuideFrames) shortWarnings.push(`Sec 1 (${sec1Frames}f) debe ser > H3 Guide Frames (${st.h3GuideFrames}f)`);
+    summary.sections.forEach(sec => {
+      if(sec.frames <= st.h3GuideFrames) shortWarnings.push(`Sec ${sec.secNum} (${sec.frames}f) debe ser > H3 Guide Frames (${st.h3GuideFrames}f)`);
+    });
+  }
+
+  const parts = [`Sec 1: ${sec1Frames}f${isH3Frames(sec1Frames) ? "✓" : ""}`];
+  const cards = $("vcSectionsList")?.querySelectorAll(".vc-card") || [];
+  summary.sections.forEach((sec, i) => {
+    parts.push(`Sec ${sec.secNum}: ${sec.frames}f${isH3Frames(sec.frames) ? "✓" : ""}`);
+    const card = cards[i];
+    if(card){
+      const hint = card.querySelector(".vc-sec-frames-hint");
+      if(hint) hint.textContent = `${sec.frames}f · ${(sec.frames / FPS).toFixed(1)}s${isH3Frames(sec.frames) ? "✓" : ""}`;
+      const durInp = card.querySelector(".vc-sec-dur");
+      if(durInp){
+        durInp.placeholder = st.durationUnit === "frames" ? String(sec1Frames) : `${(sec1Frames / FPS).toFixed(1)}s`;
+      }
+    }
+  });
+
+  if($("vcDurationSummary")){
+    const totalSec = (Math.max(1, summary.totalFrames) / FPS).toFixed(1);
+    const guideInfo = summary.overlap > 1 ? ` · Guide ${summary.overlap}f` : "";
+    $("vcDurationSummary").textContent = `${parts.join(" · ")} → Total: ${summary.totalFrames}f (~${totalSec}s${guideInfo})`;
+  }
+  if($("vcValidationWarn")){
+    if(shortWarnings.length){
+      $("vcValidationWarn").style.display = "";
+      $("vcValidationWarn").textContent = "⚠️ " + shortWarnings.join(" · ");
+    } else {
+      $("vcValidationWarn").style.display = "none";
+      $("vcValidationWarn").textContent = "";
+    }
+  }
+}
+
+function renderVcSectionCards(){
+  const list = $("vcSectionsList");
+  if(!list) return;
+  const st = normalizeVcState(state.videoConcat);
+  state.videoConcat = st;
+  const count = st.sectionCount - 1;
+  const hasFinalEnd = !!vcFinalEndImage;
+  const isManual = state.promptMode === "manual";
+
+  list.innerHTML = "";
+  for(let idx = 0; idx < count; idx++){
+    const secNum = idx + 2;
+    const prevNum = secNum - 1;
+    const item = st.sections[idx] || normalizeVcSectionItem(null);
+    const isLast = (idx === count - 1);
+
+    const card = document.createElement("div");
+    card.className = "vc-card";
+    card.dataset.secIdx = String(idx);
+
+    const head = document.createElement("div");
+    head.className = "vc-card-head";
+
+    const title = document.createElement("span");
+    title.className = "vc-card-title";
+    title.textContent = `Sección ${secNum}`;
+    head.appendChild(title);
+
+    const pillPrev = document.createElement("span");
+    pillPrev.className = "vc-pill";
+    pillPrev.textContent = `← desde Sec ${prevNum}`;
+    head.appendChild(pillPrev);
+
+    if(isLast && hasFinalEnd){
+      const pillFinal = document.createElement("span");
+      pillFinal.className = "vc-pill vc-pill-final";
+      pillFinal.textContent = "🏁 Final";
+      pillFinal.title = "Esta última sección converge hacia Final End Image";
+      head.appendChild(pillFinal);
+    }
+
+    const durWrap = document.createElement("div");
+    durWrap.className = "vc-dur-wrap";
+    const durInp = document.createElement("input");
+    durInp.type = "text";
+    durInp.className = "vc-sec-dur";
+    durInp.value = item.duration || "";
+    durInp.title = st.durationUnit === "frames"
+      ? `Duración en frames para Sección ${secNum} (vacío = igual que Sección 1)`
+      : `Duración en segundos para Sección ${secNum} (vacío = igual que Sección 1)`;
+    durInp.addEventListener("input", () => {
+      state.videoConcat.sections[idx].duration = durInp.value;
+      updateVideoConcatHints();
+      saveState();
+    });
+    const framesHint = document.createElement("span");
+    framesHint.className = "vc-sec-frames-hint";
+    durWrap.appendChild(durInp);
+    durWrap.appendChild(framesHint);
+    head.appendChild(durWrap);
+    card.appendChild(head);
+
+    if(!isManual){
+      const ta = document.createElement("textarea");
+      ta.className = "vc-sec-prompt vc-sec-idea";
+      ta.placeholder = `Idea de la Sección ${secNum} continuando desde Sección ${prevNum} (en español o inglés; Ollama la adapta a ambos modelos)...`;
+      ta.value = item.prompt || "";
+      ta.addEventListener("input", () => {
+        state.videoConcat.sections[idx].prompt = ta.value;
+        saveState();
+      });
+      card.appendChild(ta);
+    } else {
+      const lblLtx = document.createElement("div");
+      lblLtx.className = "vc-sub-label";
+      lblLtx.textContent = "Prompt LTX-2.5";
+      const taLtx = document.createElement("textarea");
+      taLtx.className = "vc-sec-prompt vc-sec-prompt-ltx";
+      taLtx.placeholder = `Párrafo LTX-2.5 para Sección ${secNum} continuando desde Sección ${prevNum}...`;
+      taLtx.value = item.promptLtx || "";
+      taLtx.addEventListener("input", () => {
+        state.videoConcat.sections[idx].promptLtx = taLtx.value;
+        saveState();
+      });
+      card.appendChild(lblLtx);
+      card.appendChild(taLtx);
+
+      const lblH3 = document.createElement("div");
+      lblH3.className = "vc-sub-label";
+      lblH3.textContent = "Prompt MiniMax H3";
+      const taH3 = document.createElement("textarea");
+      taH3.className = "vc-sec-prompt vc-sec-prompt-h3";
+      taH3.placeholder = `integrated_multimodal_description: [Shot 1] <Picture 1> continuación de Sección ${prevNum}...`;
+      taH3.value = item.promptH3 || "";
+      taH3.addEventListener("input", () => {
+        state.videoConcat.sections[idx].promptH3 = taH3.value;
+        saveState();
+      });
+      card.appendChild(lblH3);
+      card.appendChild(taH3);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "vc-sec-actions";
+
+    const modeSel = document.createElement("select");
+    modeSel.className = "vc-sec-enhance-mode";
+    modeSel.title = "Cómo redactar esta sección con el modelo seleccionado en el panel Enhancer";
+    const optText = document.createElement("option");
+    optText.value = "text";
+    optText.textContent = `📝 Continuar desde Sec ${prevNum}`;
+    const optVision = document.createElement("option");
+    optVision.value = "vision";
+    optVision.textContent = `🖼️ + Visión (ref + Sec ${prevNum})`;
+    modeSel.appendChild(optText);
+    modeSel.appendChild(optVision);
+    modeSel.value = item.enhanceMode === "vision" ? "vision" : "text";
+    modeSel.addEventListener("change", () => {
+      state.videoConcat.sections[idx].enhanceMode = modeSel.value;
+      saveState();
+    });
+
+    const btnEnh = document.createElement("button");
+    btnEnh.type = "button";
+    btnEnh.className = "ghost btn-mini vc-btn-enhance";
+    btnEnh.textContent = "✨ Mejorar";
+    btnEnh.title = `Generar o mejorar la Sección ${secNum} tomando como referencia la Sección ${prevNum}`;
+    btnEnh.addEventListener("click", () => enhanceVcSection(idx));
+
+    const btnTogRef = document.createElement("button");
+    btnTogRef.type = "button";
+    btnTogRef.className = "ghost btn-mini vc-btn-toggle-refine";
+    btnTogRef.textContent = "✏️ Editar";
+    btnTogRef.title = `Abrir editor rápido de cambios para Sección ${secNum}`;
+
+    const btnClr = document.createElement("button");
+    btnClr.type = "button";
+    btnClr.className = "ghost btn-mini vc-btn-clear";
+    btnClr.textContent = "✕";
+    btnClr.title = `Limpiar texto de la Sección ${secNum}`;
+    btnClr.addEventListener("click", () => {
+      card.querySelectorAll(".vc-sec-prompt").forEach(el => { el.value = ""; });
+      if(!isManual){
+        state.videoConcat.sections[idx].prompt = "";
+      } else {
+        state.videoConcat.sections[idx].promptLtx = "";
+        state.videoConcat.sections[idx].promptH3 = "";
+      }
+      saveState();
+    });
+
+    actions.appendChild(modeSel);
+    actions.appendChild(btnEnh);
+    actions.appendChild(btnTogRef);
+    actions.appendChild(btnClr);
+    card.appendChild(actions);
+
+    const refineBox = document.createElement("div");
+    refineBox.className = "vc-sec-refine-box";
+    refineBox.style.display = "none";
+
+    const refTa = document.createElement("textarea");
+    refTa.className = "enhancer-output vc-sec-refine-input";
+    refTa.placeholder = `Cambios sobre Sección ${secNum} manteniendo continuidad con Sec ${prevNum} (Ctrl+Enter)...`;
+    refTa.value = item.refineText || "";
+    refTa.addEventListener("input", () => {
+      state.videoConcat.sections[idx].refineText = refTa.value;
+      saveState();
+    });
+    refTa.addEventListener("keydown", (e) => {
+      if(e.key === "Enter" && (e.ctrlKey || e.metaKey)){
+        e.preventDefault();
+        refineVcSection(idx);
+      }
+    });
+
+    const btnRef = document.createElement("button");
+    btnRef.type = "button";
+    btnRef.className = "primary btn-mini vc-btn-refine";
+    btnRef.style.width = "100%";
+    btnRef.style.marginTop = "4px";
+    btnRef.textContent = `Aplicar cambios a Sección ${secNum}`;
+    btnRef.addEventListener("click", () => refineVcSection(idx));
+
+    btnTogRef.addEventListener("click", () => {
+      const open = refineBox.style.display === "none";
+      refineBox.style.display = open ? "" : "none";
+      if(open) refTa.focus();
+    });
+
+    refineBox.appendChild(refTa);
+    refineBox.appendChild(btnRef);
+    card.appendChild(refineBox);
+
+    list.appendChild(card);
+  }
+  updateVideoConcatHints();
+}
+
+function setVideoConcatUI(s){
+  const st = normalizeVcState(s);
+  state.videoConcat = st;
+  const on = $("segVideoConcatOn"), off = $("segVideoConcatOff"), panel = $("videoConcatControls");
+  if(st.enabled){
+    on?.classList.add("on"); off?.classList.remove("on");
+    if(panel) panel.style.display = "";
+  } else {
+    off?.classList.add("on"); on?.classList.remove("on");
+    if(panel) panel.style.display = "none";
+  }
+  const countInp = $("vcSectionCount");
+  if(countInp){
+    if(st.sectionCount > parseInt(countInp.max || "16", 10)) countInp.max = String(st.sectionCount);
+    countInp.value = String(st.sectionCount);
+  }
+  if($("vcSectionCountVal")) $("vcSectionCountVal").textContent = String(st.sectionCount);
+
+  if(st.durationUnit === "frames"){
+    $("segVcDurFrames")?.classList.add("on");
+    $("segVcDurSec")?.classList.remove("on");
+  } else {
+    $("segVcDurSec")?.classList.add("on");
+    $("segVcDurFrames")?.classList.remove("on");
+  }
+
+  if($("vcH3GuideFrames")) $("vcH3GuideFrames").value = String(st.h3GuideFrames);
+  if($("vcLlmImage")) $("vcLlmImage").checked = !!st.llmImage;
+  if($("vcLlmImageRow")) $("vcLlmImageRow").style.display = state.promptMode === "ollama" ? "" : "none";
+  if($("vcTransitionFrames")){
+    $("vcTransitionFrames").value = String(st.transitionFrames);
+    if($("vcTransitionFramesVal")) $("vcTransitionFramesVal").textContent = String(st.transitionFrames);
+  }
+  if($("vcTransitionMode")) $("vcTransitionMode").value = st.transitionMode;
+  if($("vcFrameMode")) $("vcFrameMode").value = st.frameMode;
+  if($("vcEnableColorMatch")) $("vcEnableColorMatch").checked = !!st.enableColorMatch;
+  if($("vcColorStrength")){
+    $("vcColorStrength").value = String(st.colorStrength);
+    if($("vcColorStrengthVal")) $("vcColorStrengthVal").textContent = st.colorStrength.toFixed(2);
+  }
+  if($("vcEnableTemporalBlend")) $("vcEnableTemporalBlend").checked = !!st.enableTemporalBlend;
+  if($("vcTemporalStrength")){
+    $("vcTemporalStrength").value = String(st.temporalStrength);
+    if($("vcTemporalStrengthVal")) $("vcTemporalStrengthVal").textContent = st.temporalStrength.toFixed(2);
+  }
+  if($("vcEnableAudioFade")) $("vcEnableAudioFade").checked = !!st.enableAudioFade;
+  if($("vcAudioCrossfadeFrames")){
+    $("vcAudioCrossfadeFrames").value = String(st.audioCrossfadeFrames);
+    if($("vcAudioCrossfadeFramesVal")) $("vcAudioCrossfadeFramesVal").textContent = String(st.audioCrossfadeFrames);
+  }
+
+  updateVcDimmedRows();
+  updateVcGuideControl();
+  renderVcSectionCards();
+}
+
+function showVcFinalEndPreview(){
+  const has = !!vcFinalEndImage;
+  const ph = $("vcFinalEndPlaceholder"), prev = $("vcFinalEndPreview"), img = $("vcFinalEndImg");
+  if(img){
+    if(has) img.src = vcFinalEndImage.dataUrl;
+    else img.removeAttribute("src");
+  }
+  if(prev) prev.style.display = has ? "" : "none";
+  if(ph) ph.style.display = has ? "none" : "";
+  renderVcSectionCards();
+}
+
+function handleVcFinalEndFile(file, opts = {}){
+  if(!file || !/^image\//.test(file.type || "image/png")){ log("⚠️ Solo se admiten imágenes como Final End Image.", "l-warn"); return; }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      vcFinalEndImage = { file, dataUrl: reader.result, w: img.naturalWidth, h: img.naturalHeight, uploaded: null };
+      showVcFinalEndPreview();
+      if(!opts.restored){
+        storeInputImage(file, "vcFinalEndImage");
+        log(`Imagen final (Final End Image) cargada: ${file.name || "imagen"}`, "l-ok");
+      }
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+async function loadVcFinalEndFromComfy(media){
+  try {
+    const r = await fetch(mediaViewUrl(media));
+    if(!r.ok) throw new Error("HTTP " + r.status);
+    const blob = await r.blob();
+    const file = new File([blob], media.filename || "vc_final_end.png", { type: blob.type || "image/png" });
+    handleVcFinalEndFile(file, { restored: true });
+    storeInputImage(file, "vcFinalEndImage");
+  } catch(e){
+    console.warn("No se pudo recuperar Final End Image:", e);
+    clearVcFinalEndImage(true);
+  }
+}
+
+function clearVcFinalEndImage(silent = false){
+  vcFinalEndImage = null;
+  storeInputImage(null, "vcFinalEndImage");
+  if($("vcFinalEndFileInput")) $("vcFinalEndFileInput").value = "";
+  showVcFinalEndPreview();
+  if(!silent) log("Imagen final (Final End Image) eliminada.", "l-info");
+}
+
+function getVcPreviousField(idx, field){
+  const sec1 = field === "promptLtx" ? state.promptLtx : (field === "promptH3" ? state.promptH3 : ($("prompt")?.value || state.idea || ""));
+  if(idx === 0) return (sec1 || "").trim();
+  for(let k = idx - 1; k >= 0; k--){
+    const v = (state.videoConcat.sections[k]?.[field] || "").trim();
+    if(v) return v;
+  }
+  return (sec1 || "").trim();
+}
+
+async function enhanceVcSection(idx){
+  if($("enhancerChainMode")?.value === "off"){
+    log("⚠️ Cadena de mejora desactivada en el panel Enhancer. Activa 'Ollama' para usarla.", "l-warn");
+    return false;
+  }
+  const model = $("enhancerModel")?.value;
+  if(!model){ log("⚠️ Selecciona un modelo de LLM (Ollama / llama.cpp) en el panel Enhancer.", "l-err"); return false; }
+
+  const card = $("vcSectionsList")?.querySelector(`.vc-card[data-sec-idx="${idx}"]`);
+  const btn = card?.querySelector(".vc-btn-enhance");
+  const secNum = idx + 2;
+  const prevNum = secNum - 1;
+  const isManual = state.promptMode === "manual";
+  const enhanceMode = state.videoConcat.sections[idx]?.enhanceMode || "text";
+  const isLast = (idx === state.videoConcat.sectionCount - 2);
+  const hasFinalEnd = isLast && !!vcFinalEndImage;
+
+  const imgs = [];
+  const imgNotes = [];
+  if(enhanceMode === "vision"){
+    try {
+      if(inputImage?.file){
+        imgs.push(await resizeFileToBase64(inputImage.file, 768));
+        imgNotes.push(`- Attached Image ${imgs.length}: Initial visual reference from Section 1.`);
+      }
+      if(hasFinalEnd && vcFinalEndImage?.file){
+        imgs.push(await resizeFileToBase64(vcFinalEndImage.file, 768));
+        imgNotes.push(`- Attached Image ${imgs.length}: TARGET FINAL END IMAGE (closing frame that Section ${secNum} must converge into).`);
+      }
+    } catch(e){
+      log(`⚠️ No se pudo preparar la imagen para visión en Sección ${secNum}: ${e.message}`, "l-warn");
+    }
+  }
+
+  const runPrompt = async (field, systemPrompt, ta, label) => {
+    const prevVal = getVcPreviousField(idx, field);
+    const sec1Val = getVcPreviousField(0, field);
+    const curVal = (ta ? ta.value : state.videoConcat.sections[idx]?.[field] || "").trim();
+    if(!prevVal && !curVal){
+      log(`⚠️ Escribe primero la Sección 1 o un borrador${label ? " (" + label + ")" : ""} en Sección ${secNum}.`, "l-warn");
+      return false;
+    }
+    let userPrompt = "";
+    if(idx > 0 && sec1Val && sec1Val !== prevVal){
+      userPrompt += `ORIGINAL OPENING SECTION (Section 1 — style & identity baseline):\n${sec1Val}\n\n`;
+    }
+    userPrompt += `PREVIOUS SECTION (Section ${prevNum} — already occurred):\n${prevVal || "(Continue from reference image)"}\n\n`;
+    userPrompt += `CURRENT SECTION TO WRITE: Section ${secNum} of ${state.videoConcat.sectionCount}\n`;
+    userPrompt += `USER DIRECTION / DRAFT FOR SECTION ${secNum}:\n${curVal || "Continue the action and camera motion smoothly into the next beat without restarting."}`;
+    if(imgs.length){
+      userPrompt = `VISUAL REFERENCES:\n${imgNotes.join("\n")}\n\n${userPrompt}`;
+    } else if(hasFinalEnd){
+      userPrompt += `\n\nNOTE: This is the final section and has a Target Final End Image at frame -1; converge smoothly toward it.`;
+    }
+    const before = ta ? ta.value : (state.videoConcat.sections[idx]?.[field] || "");
+    const { text, elapsedMs } = await streamOllamaGenerate({
+      model,
+      system: systemPrompt,
+      prompt: userPrompt,
+      options: { num_ctx: 8192, temperature: 0.45 },
+      ...(imgs.length ? { images: imgs } : {}),
+    }, ta || null);
+    if(!text || !text.trim()){
+      if(ta) ta.value = before;
+      log(`Respuesta vacía del LLM en Sección ${secNum}${label ? " (" + label + ")" : ""}.`, "l-err");
+      return false;
+    }
+    const cleaned = enhancerOutputText(text);
+    if(ta) ta.value = cleaned;
+    state.videoConcat.sections[idx][field] = cleaned;
+    saveState();
+    log(`✅ Sección ${secNum}${label ? " · " + label : ""} mejorada en ${fmtMs(elapsedMs)}.`, "l-ok");
+    return true;
+  };
+
+  const btnOrig = btn ? btn.textContent : "✨ Mejorar";
+  if(btn){ btn.disabled = true; btn.textContent = "Mejorando..."; }
+  try {
+    if(!isManual){
+      return await runPrompt("prompt", VC_ENHANCE_IDEA_SYSTEM, card?.querySelector(".vc-sec-idea"), "");
+    }
+    const okLtx = await runPrompt("promptLtx", VC_ENHANCE_LTX_SYSTEM, card?.querySelector(".vc-sec-prompt-ltx"), "LTX-2.5");
+    if(!okLtx) return false;
+    return await runPrompt("promptH3", VC_ENHANCE_H3_SYSTEM, card?.querySelector(".vc-sec-prompt-h3"), "MiniMax H3");
+  } catch(e){
+    log(`❌ Error al mejorar Sección ${secNum}: ${e.message}`, "l-err");
+    return false;
+  } finally {
+    if(btn){ btn.disabled = false; btn.textContent = btnOrig; }
+  }
+}
+
+async function enhanceAllVcSections(){
+  const btn = $("btnVcEnhanceAll");
+  const count = Math.max(0, state.videoConcat.sectionCount - 1);
+  if(count === 0) return;
+  const orig = btn ? btn.textContent : "";
+  if(btn) btn.disabled = true;
+  try {
+    for(let idx = 0; idx < count; idx++){
+      if(btn) btn.textContent = `Mejorando ${idx + 2}/${state.videoConcat.sectionCount}...`;
+      const ok = await enhanceVcSection(idx);
+      if(!ok) break;
+    }
+  } finally {
+    if(btn){ btn.disabled = false; btn.textContent = orig; }
+  }
+}
+
+async function refineVcSection(idx){
+  const model = $("enhancerModel")?.value;
+  if(!model){ log("⚠️ Selecciona un modelo de LLM (Ollama / llama.cpp) en el panel Enhancer.", "l-err"); return; }
+
+  const card = $("vcSectionsList")?.querySelector(`.vc-card[data-sec-idx="${idx}"]`);
+  const refTa = card?.querySelector(".vc-sec-refine-input");
+  const btn = card?.querySelector(".vc-btn-refine");
+  const secNum = idx + 2;
+  const prevNum = secNum - 1;
+  const isManual = state.promptMode === "manual";
+  const changes = (refTa ? refTa.value : state.videoConcat.sections[idx]?.refineText || "").trim();
+  if(!changes){ log(`⚠️ Escribe los cambios que quieres aplicar a la Sección ${secNum}.`, "l-warn"); return; }
+
+  const btnOrig = btn ? btn.textContent : "Aplicar cambios";
+  if(btn){ btn.disabled = true; btn.textContent = "Aplicando..."; }
+  try {
+    const applyOne = async (field, ta, sys, label) => {
+      const base = (ta ? ta.value : state.videoConcat.sections[idx]?.[field] || "").trim();
+      if(!base) return false;
+      const prevPrompt = getVcPreviousField(idx, field);
+      const userPrompt = `${label ? `TARGET FORMAT: ${label}\n\n` : ""}PREVIOUS SECTION (Section ${prevNum} — continuity context):\n${prevPrompt || "(none)"}\n\nCURRENT SECTION (Section ${secNum} — rewrite applying changes):\n${base}\n\nREQUESTED CHANGES:\n${changes}`;
+      const { text, elapsedMs } = await streamOllamaGenerate({
+        model,
+        system: sys,
+        prompt: userPrompt,
+        options: { num_ctx: 8192, temperature: 0.4 },
+      }, ta || null);
+      if(!text || !text.trim()){
+        if(ta) ta.value = base;
+        return false;
+      }
+      const cleaned = enhancerOutputText(text);
+      if(ta) ta.value = cleaned;
+      state.videoConcat.sections[idx][field] = cleaned;
+      saveState();
+      log(`✏️ Cambios aplicados a Sección ${secNum}${label ? " · " + label : ""} en ${fmtMs(elapsedMs)}.`, "l-ok");
+      return true;
+    };
+
+    if(!isManual){
+      const ta = card?.querySelector(".vc-sec-idea");
+      if(!(ta?.value || "").trim()){ log(`⚠️ El texto de la Sección ${secNum} está vacío.`, "l-warn"); return; }
+      await applyOne("prompt", ta, VC_REFINE_IDEA_SYSTEM, "");
+    } else {
+      await applyOne("promptLtx", card?.querySelector(".vc-sec-prompt-ltx"), VC_REFINE_MODEL_SYSTEM, "LTX-2.5 single paragraph");
+      await applyOne("promptH3", card?.querySelector(".vc-sec-prompt-h3"), VC_REFINE_MODEL_SYSTEM, "MiniMax H3 <Picture 1> format");
+    }
+    if(refTa) refTa.select();
+  } catch(e){
+    log(`❌ Error al editar Sección ${secNum}: ${e.message}`, "l-err");
+  } finally {
+    if(btn){ btn.disabled = false; btn.textContent = btnOrig; }
+  }
+}
+
+function initVideoConcatUI(){
+  makeCollapsible("vcAdvancedToggle", "vcAdvancedBody");
+
+  $("segVideoConcatOn")?.addEventListener("click", () => {
+    state.videoConcat.enabled = true;
+    setVideoConcatUI(state.videoConcat);
+    saveState();
+  });
+  $("segVideoConcatOff")?.addEventListener("click", () => {
+    state.videoConcat.enabled = false;
+    setVideoConcatUI(state.videoConcat);
+    saveState();
+  });
+  $("vcSectionCount")?.addEventListener("input", (e) => {
+    state.videoConcat.sectionCount = Math.max(2, Math.min(VIDEOCONCAT_MAX_SECTIONS, parseInt(e.target.value, 10) || 2));
+    state.videoConcat = normalizeVcState(state.videoConcat);
+    renderVcSectionCards();
+    saveState();
+  });
+  $("segVcDurSec")?.addEventListener("click", () => {
+    state.videoConcat.durationUnit = "seconds";
+    $("segVcDurSec")?.classList.add("on");
+    $("segVcDurFrames")?.classList.remove("on");
+    updateVideoConcatHints();
+    saveState();
+  });
+  $("segVcDurFrames")?.addEventListener("click", () => {
+    state.videoConcat.durationUnit = "frames";
+    $("segVcDurFrames")?.classList.add("on");
+    $("segVcDurSec")?.classList.remove("on");
+    updateVideoConcatHints();
+    saveState();
+  });
+  $("btnVcEnhanceAll")?.addEventListener("click", enhanceAllVcSections);
+  $("btnVcImportPipe")?.addEventListener("click", () => {
+    const box = $("vcImportBox");
+    if(!box) return;
+    const open = box.style.display === "none";
+    box.style.display = open ? "" : "none";
+    if(open){
+      const isMan = state.promptMode === "manual";
+      const cur = (state.videoConcat.sections || [])
+        .slice(0, state.videoConcat.sectionCount - 1)
+        .map(s => (isMan ? (s.promptLtx || s.promptH3 || s.prompt) : s.prompt))
+        .filter(Boolean);
+      if($("vcImportText") && cur.length) $("vcImportText").value = cur.join("|||");
+      $("vcImportText")?.focus();
+    }
+  });
+  $("btnVcImportCancel")?.addEventListener("click", () => {
+    if($("vcImportBox")) $("vcImportBox").style.display = "none";
+  });
+  $("btnVcImportApply")?.addEventListener("click", () => {
+    const prompts = parseVcPipePrompts($("vcImportText")?.value || "");
+    if(prompts.length === 0){
+      log("⚠️ Introduce al menos un prompt separado por |||.", "l-warn");
+      return;
+    }
+    state.videoConcat.sectionCount = Math.min(VIDEOCONCAT_MAX_SECTIONS, prompts.length + 1);
+    state.videoConcat = normalizeVcState(state.videoConcat);
+    const isMan = state.promptMode === "manual";
+    prompts.forEach((p, idx) => {
+      if(isMan){
+        state.videoConcat.sections[idx].promptLtx = p;
+        state.videoConcat.sections[idx].promptH3 = p;
+      } else {
+        state.videoConcat.sections[idx].prompt = p;
+      }
+    });
+    setVideoConcatUI(state.videoConcat);
+    saveState();
+    if($("vcImportBox")) $("vcImportBox").style.display = "none";
+    log(`📋 Importadas ${prompts.length} secciones desde formato |||.`, "l-ok");
+  });
+
+  $("vcH3GuideFrames")?.addEventListener("change", (e) => {
+    state.videoConcat.h3GuideFrames = snapH3GuideFrames(e.target.value);
+    updateVideoConcatHints();
+    saveState();
+  });
+  $("vcLlmImage")?.addEventListener("change", (e) => {
+    state.videoConcat.llmImage = e.target.checked;
+    saveState();
+  });
+  $("vcTransitionFrames")?.addEventListener("input", (e) => {
+    const val = parseInt(e.target.value, 10) || 12;
+    state.videoConcat.transitionFrames = val;
+    if($("vcTransitionFramesVal")) $("vcTransitionFramesVal").textContent = String(val);
+    saveState();
+  });
+  $("vcTransitionMode")?.addEventListener("change", (e) => {
+    state.videoConcat.transitionMode = e.target.value;
+    saveState();
+  });
+  $("vcFrameMode")?.addEventListener("change", (e) => {
+    state.videoConcat.frameMode = e.target.value;
+    updateVideoConcatHints();
+    saveState();
+  });
+  $("vcEnableColorMatch")?.addEventListener("change", (e) => {
+    state.videoConcat.enableColorMatch = e.target.checked;
+    updateVcDimmedRows();
+    saveState();
+  });
+  $("vcColorStrength")?.addEventListener("input", (e) => {
+    const val = parseFloat(e.target.value);
+    state.videoConcat.colorStrength = isFinite(val) ? val : 0.5;
+    if($("vcColorStrengthVal")) $("vcColorStrengthVal").textContent = state.videoConcat.colorStrength.toFixed(2);
+    saveState();
+  });
+  $("vcEnableTemporalBlend")?.addEventListener("change", (e) => {
+    state.videoConcat.enableTemporalBlend = e.target.checked;
+    updateVcDimmedRows();
+    saveState();
+  });
+  $("vcTemporalStrength")?.addEventListener("input", (e) => {
+    const val = parseFloat(e.target.value);
+    state.videoConcat.temporalStrength = isFinite(val) ? val : 0.5;
+    if($("vcTemporalStrengthVal")) $("vcTemporalStrengthVal").textContent = state.videoConcat.temporalStrength.toFixed(2);
+    saveState();
+  });
+  $("vcEnableAudioFade")?.addEventListener("change", (e) => {
+    state.videoConcat.enableAudioFade = e.target.checked;
+    updateVcDimmedRows();
+    saveState();
+  });
+  $("vcAudioCrossfadeFrames")?.addEventListener("input", (e) => {
+    const val = parseInt(e.target.value, 10) || 8;
+    state.videoConcat.audioCrossfadeFrames = val;
+    if($("vcAudioCrossfadeFramesVal")) $("vcAudioCrossfadeFramesVal").textContent = String(val);
+    saveState();
+  });
+
+  const dz = $("vcFinalEndDropzone"), fileInp = $("vcFinalEndFileInput"), clr = $("vcFinalEndClear");
+  dz?.addEventListener("click", (e) => {
+    if(e.target === clr) return;
+    fileInp?.click();
+  });
+  fileInp?.addEventListener("change", (e) => {
+    if(e.target.files && e.target.files[0]) handleVcFinalEndFile(e.target.files[0]);
+    e.target.value = "";
+  });
+  clr?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    clearVcFinalEndImage();
+  });
+  if(dz){
+    ["dragenter", "dragover"].forEach(ev => dz.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); dz.classList.add("drag"); }));
+    ["dragleave", "drop"].forEach(ev => dz.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); dz.classList.remove("drag"); }));
+    dz.addEventListener("drop", (e) => {
+      if(e.dataTransfer?.files?.[0]) handleVcFinalEndFile(e.dataTransfer.files[0]);
+    });
+    enableInterUIDrop(dz, (file) => handleVcFinalEndFile(file));
+  }
 }
 
 // --- EVOLVE / TRANSMUTAR PROMPT ---
@@ -2137,11 +3791,20 @@ CONFIG.onNodeExecuting = function(data){
   if(!node){ setChainStage(null); return; }
   if(!activeJob || activeJob.onDemand) return;
   const d = DIRS[activeJob.dir];
-  const stage = ["48", "49", "50", "51", "52", "53", "54"].includes(node) ? "llm"
+  let stage = ["48", "49", "50", "51", "52", "53", "54"].includes(node) ? "llm"
     : node === d[d.p1].SAMPLER ? "p1"
     : node === d.UPS_LOADER || node === d.UPS ? "bridge"
     : node === d[d.p2].SAMPLER ? "p2"
     : (node === N.FINAL_SAVE || node.startsWith("post_")) ? "out" : null;
+  if(!stage && /^vc_s\d+_/.test(node)){
+    if(/_(llm_|idea)/.test(node)) stage = "llm";
+    else if(new RegExp(`_${d.p1}_(sampler|dec_)`).test(node)) stage = "p1";
+    else if(/_(up|enc_|av$)/.test(node)) stage = "bridge";
+    else if(new RegExp(`_${d.p2}_(sampler|dec_)`).test(node)) stage = "p2";
+    else stage = "out";
+  } else if(!stage && /^vc_/.test(node)){
+    stage = "out";
+  }
   if(stage) setChainStage(stage);
 };
 CONFIG.onNodeExecuted = function(data){
@@ -2212,6 +3875,7 @@ CONFIG.variantMeta = function(seed, timeText, job){
   ];
   if(timeText) rows.push(["Tiempo", timeText]);
   if(job.image) rows.push(["I2V", job.image]);
+  if(job.videoConcat?.enabled) rows.push(["Video Concat", `${job.videoConcat.sectionCount} secciones`]);
   if(job.audio.mode !== "none") rows.push(["Audio", job.audio.mode === "lock" ? "bloqueo" : "pista final"]);
   const loras = [...job.models.ltx.loras, ...job.models.h3.loras].filter(l => l.on && l.lora).map(l => `${l.lora.split("/").pop()} (${l.strength})`);
   return { title: "Parámetros LTXH3", rows, loras };
@@ -2390,6 +4054,7 @@ async function loadVideoHistory(){
 }
 
 // --- ARRANQUE ---
+initVideoConcatUI();
 $("prompt").value = state.idea || "";
 renderAll();
 restoreInputImage();

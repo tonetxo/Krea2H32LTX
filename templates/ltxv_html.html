@@ -26,6 +26,118 @@
 
       __PROMPT_PANELS__
 
+      <!-- VIDEO CONCATENATION (MULTI-SECCIÓN) -->
+      <div class="panel" id="videoConcatPanel">
+        <h2>Video Concatenation (Multi-sección)</h2>
+        <div class="seed-toggle">
+          <div class="seg" id="segVideoConcatOn" data-value="true">Activo</div>
+          <div class="seg on" id="segVideoConcatOff" data-value="false">Desactivado</div>
+        </div>
+        <div id="videoConcatControls" style="display:none; margin-top:8px;">
+          <div class="row slider-row">
+            <label>Secciones totales <span class="hint" id="vcSectionsBadge">(Vídeo 1 + 1 continuación)</span></label>
+            <input type="range" id="vcSectionCount" min="2" max="16" step="1" value="2">
+            <div class="slider-val" id="vcSectionCountVal">2</div>
+          </div>
+
+          <div class="vc-toolbar">
+            <div class="seed-toggle vc-unit-toggle" title="Unidad para las duraciones individuales de las secciones 2+">
+              <div class="seg on" id="segVcDurSec" data-value="seconds">Segundos</div>
+              <div class="seg" id="segVcDurFrames" data-value="frames">Frames</div>
+            </div>
+            <button type="button" id="btnVcEnhanceAll" class="ghost btn-mini" title="Mejora secuencialmente las secciones 2..N con el modelo Ollama/llama.cpp del panel Enhancer, encadenando cada una desde la anterior">✨ Mejorar todas (2→N)</button>
+            <button type="button" id="btnVcImportPipe" class="ghost btn-mini" title="Pegar prompts separados por ||| para rellenar automáticamente las secciones">📋 Importar |||</button>
+          </div>
+
+          <div id="vcImportBox" class="vc-import-box" style="display:none;">
+            <textarea id="vcImportText" class="enhancer-output" placeholder="Pega aquí los prompts de las secciones 2+ separados por |||&#10;Ejemplo: La cámara rodea al personaje|||El personaje abre la puerta y sale al exterior"></textarea>
+            <div style="display:flex;gap:6px;margin-top:4px;">
+              <button type="button" id="btnVcImportApply" class="primary btn-mini" style="flex:1;">Aplicar secciones</button>
+              <button type="button" id="btnVcImportCancel" class="ghost btn-mini">Cerrar</button>
+            </div>
+          </div>
+
+          <div class="vc-summary" id="vcDurationSummary">Sec 1: 601f · Sec 2: 601f → Total: 1201f (~50.0s)</div>
+          <div class="vc-warn" id="vcValidationWarn" style="display:none;"></div>
+
+          <div id="vcSectionsList" class="vc-sections-list"></div>
+
+          <div class="row" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);">
+            <label>Imagen final del vídeo completo <span class="hint">(Final End Image · opcional)</span></label>
+            <div class="vc-dropzone" id="vcFinalEndDropzone">
+              <input type="file" id="vcFinalEndFileInput" accept="image/*" style="display:none;">
+              <div id="vcFinalEndPlaceholder" class="vc-drop-ph">Clic o arrastra la imagen en la que terminará la última sección</div>
+              <div id="vcFinalEndPreview" class="vc-drop-preview" style="display:none;">
+                <img id="vcFinalEndImg" alt="Final End Image">
+                <button type="button" id="vcFinalEndClear" class="ghost btn-mini vc-drop-clear" title="Quitar imagen final">✕</button>
+              </div>
+            </div>
+            <div class="hint" style="font-size:10px;margin-top:3px;">Se ancla en el frame -1 de la última sección. Compatible con First-Last (que aplica solo a la Sección 1). Con Color Matching activo, la última sección usa modo fade_out.</div>
+          </div>
+
+          <div class="vc-adv-wrap">
+            <div class="collapsible-header" id="vcAdvancedToggle">
+              <span class="arrow">▶</span> Ajustes de transición, color y audio
+            </div>
+            <div class="collapsible-body" id="vcAdvancedBody">
+              <div class="row slider-row" style="margin-top:6px;">
+                <label>Transition Frames <span class="hint">(suavizado de costura)</span></label>
+                <input type="range" id="vcTransitionFrames" min="1" max="60" step="1" value="12">
+                <div class="slider-val" id="vcTransitionFramesVal">12</div>
+              </div>
+              <div class="row">
+                <label>Modo de transición</label>
+                <select id="vcTransitionMode">
+                  <option value="crossfade" selected>crossfade (fundido suave)</option>
+                  <option value="fade_to_black">fade_to_black (fundido a negro)</option>
+                  <option value="fade_to_white">fade_to_white (fundido a blanco)</option>
+                  <option value="dissolve">dissolve (disolución de píxeles)</option>
+                </select>
+              </div>
+              <div class="row">
+                <label>Modo de frames</label>
+                <select id="vcFrameMode">
+                  <option value="exclude_overlap" selected>exclude_overlap (recomendado · sin saltos)</option>
+                  <option value="include_overlap">include_overlap (solo con solape de 1 frame)</option>
+                </select>
+                <div class="hint" id="vcFrameModeHint" style="font-size:10px;margin-top:2px;">exclude_overlap evita repetir el frame de enlace; include_overlap lo conserva.</div>
+              </div>
+              <div class="vc-check-row">
+                <label class="toggle-label" style="display:flex;align-items:center;gap:6px;cursor:pointer;margin:0;">
+                  <input type="checkbox" id="vcEnableColorMatch" checked> <span style="font-size:11px;font-weight:600;">Color Matching entre secciones</span>
+                </label>
+                <div class="row slider-row" style="margin-top:4px;margin-bottom:0;">
+                  <label style="font-size:10px;">Intensidad</label>
+                  <input type="range" id="vcColorStrength" min="0" max="1" step="0.05" value="0.5">
+                  <div class="slider-val" id="vcColorStrengthVal">0.50</div>
+                </div>
+              </div>
+              <div class="vc-check-row">
+                <label class="toggle-label" style="display:flex;align-items:center;gap:6px;cursor:pointer;margin:0;">
+                  <input type="checkbox" id="vcEnableTemporalBlend" checked> <span style="font-size:11px;font-weight:600;">Blending temporal en uniones</span>
+                </label>
+                <div class="row slider-row" style="margin-top:4px;margin-bottom:0;">
+                  <label style="font-size:10px;">Intensidad</label>
+                  <input type="range" id="vcTemporalStrength" min="0" max="1" step="0.05" value="0.5">
+                  <div class="slider-val" id="vcTemporalStrengthVal">0.50</div>
+                </div>
+              </div>
+              <div class="vc-check-row">
+                <label class="toggle-label" style="display:flex;align-items:center;gap:6px;cursor:pointer;margin:0;">
+                  <input type="checkbox" id="vcEnableAudioFade" checked> <span style="font-size:11px;font-weight:600;">Crossfade de audio sincronizado</span>
+                </label>
+                <div class="row slider-row" style="margin-top:4px;margin-bottom:0;">
+                  <label style="font-size:10px;">Frames de audio</label>
+                  <input type="range" id="vcAudioCrossfadeFrames" min="1" max="60" step="1" value="8">
+                  <div class="slider-val" id="vcAudioCrossfadeFramesVal">8</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="hint" style="margin-top:4px;font-size:10px;">Encadena múltiples secciones en un mismo workflow con prompts independientes, imagen final opcional, Color Matching y crossfade sincronizado de vídeo y audio.</div>
+      </div>
+
       <div class="panel">
         <div class="collapsible-header" id="evolveToggle">
           <span class="arrow">▶</span> Evolve / Transmutar prompt

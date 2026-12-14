@@ -138,7 +138,7 @@ REQUIRED_PACKAGES = [
         "bundled_dir": "ltxweb_videoconcat",
         "nodes": ["VideoColorMatch", "VideoCrossFadeTransition", "AudioCrossFade", "VideoCacheCleanup"],
         "critical": False,
-        "workflows": ["MiniMaxH3 (Video Concatenation multi-sección; ya incluido si usas SwarmUI + VideoConcat)"],
+        "workflows": ["MiniMaxH3 / LTXV / LTXH3 (Video Concatenation multi-sección; ya incluido si usas SwarmUI + VideoConcat)"],
     },
     {
         "name": "ComfyUI-ProPost",
