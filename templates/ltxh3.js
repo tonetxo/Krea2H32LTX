@@ -240,11 +240,36 @@ function mergeState(base, saved){
 }
 
 const STATE_KEY = "ltxh3_ui_state_v1";
+const startupModelMigrations = [];
+const QUANT_SUFFIX_RE = /(?:_pruned|_w\d+a\d+|_g\d+|_int\d+|_fp\d+|_bf16|_convrot|_awq|_nvfp\d+)+$/i;
+function modelStem(name){
+  const base = String(name || "").split("/").pop().replace(/\.[^.]+$/, "");
+  return base.replace(QUANT_SUFFIX_RE, "").toLowerCase();
+}
+function migrateMissingSavedModels(st){
+  for(const model of ["ltx", "h3"]){
+    const mm = st.models?.[model];
+    if(!mm) continue;
+    for(const field of ["unet", "clip", "vaeV", "vaeA"]){
+      const list = MODEL_LISTS[field](model);
+      const cur = mm[field];
+      if(!list.length || !cur || list.includes(cur)) continue;
+      const oldStem = modelStem(cur);
+      const next = (oldStem && list.find(n => modelStem(n) === oldStem || String(n).split("/").pop().toLowerCase().startsWith(oldStem)))
+        || resolveExisting(cur, list);
+      if(next && next !== cur){
+        mm[field] = next;
+        startupModelMigrations.push(`${MODEL_LABEL[model]} · ${field}: ${cur.split("/").pop()} → ${next.split("/").pop()}`);
+      }
+    }
+  }
+}
 let state = (() => {
   try {
     const saved = JSON.parse(localStorage.getItem(STATE_KEY) || "null");
     const st = mergeState(defaultState(), saved);
-    // Migrar LoRA Turbo H3 v1.0 (ausente) si existe v1.2 en el disco.
+    // Migrar modelos y LoRA Turbo H3 v1.0 guardados en localStorage si ya no existen en disco.
+    migrateMissingSavedModels(st);
     if(st.models?.h3?.loras){
       const h3Loras = MODEL_LISTS.lora("h3");
       for(const l of st.models.h3.loras){
@@ -393,8 +418,10 @@ function fillSelect(sel, list, value){
   if(value && !items.includes(value)) items.unshift(value);
   for(const n of items){
     const o = document.createElement("option");
-    o.value = n; o.textContent = n.split("/").pop(); o.title = n;
-    if(value && !list.includes(value) && n === value) o.textContent += " (no encontrado)";
+    const missing = value && !list.includes(value) && n === value;
+    o.value = n;
+    o.textContent = (missing ? "⚠️ [no encontrado] " : "") + n.split("/").pop();
+    o.title = n;
     sel.appendChild(o);
   }
   sel.value = value || items[0] || "";
@@ -4057,6 +4084,10 @@ async function loadVideoHistory(){
 initVideoConcatUI();
 $("prompt").value = state.idea || "";
 renderAll();
+if(startupModelMigrations.length){
+  startupModelMigrations.forEach(msg => log(`ℹ️ Modelo guardado ya no existe en disco; sustituido por: ${msg}`, "l-info"));
+  saveState();
+}
 restoreInputImage();
 loadSamplerLists();
 loadLlmModels().then(() => saveState());
