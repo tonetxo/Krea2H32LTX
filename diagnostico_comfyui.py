@@ -126,9 +126,19 @@ REQUIRED_PACKAGES = [
         "name": "LTXWeb-VideoFX (incluido)",
         "repo": "",
         "bundled": True,
+        "bundled_dir": "ltxweb_videofx",
         "nodes": ["LTXWebVideoFX"],
         "critical": False,
         "workflows": ["LTXV / KreaQwen / MiniMaxH3 / LTXH3 (Post-FX: LUT/Viñeta/Grano)"],
+    },
+    {
+        "name": "LTXWeb-VideoConcat (incluido)",
+        "repo": "",
+        "bundled": True,
+        "bundled_dir": "ltxweb_videoconcat",
+        "nodes": ["VideoColorMatch", "VideoCrossFadeTransition", "AudioCrossFade", "VideoCacheCleanup"],
+        "critical": False,
+        "workflows": ["MiniMaxH3 (Video Concatenation multi-sección; ya incluido si usas SwarmUI + VideoConcat)"],
     },
     {
         "name": "ComfyUI-ProPost",
@@ -210,7 +220,8 @@ def check_custom_nodes(installed_nodes, comfy_root):
             if pkg["repo"].startswith("http"):
                 print(f"      Instalación: git clone {pkg['repo']}")
             elif pkg.get("bundled"):
-                print("      Instalación: copia 'comfy_nodes/ltxweb_videofx' de este repo en custom_nodes/")
+                bdir = pkg.get("bundled_dir") or pkg["name"]
+                print(f"      Instalación: copia 'comfy_nodes/{bdir}' de este repo en custom_nodes/")
             missing_packages.append(pkg)
 
     if missing_packages and comfy_root and os.path.isdir(os.path.join(comfy_root, "custom_nodes")):
