@@ -29,6 +29,18 @@
           <label class="row" style="align-items:center;gap:6px;font-size:11px;margin-bottom:4px;"><input type="checkbox" id="i2vFitRes" checked style="width:auto;margin:0;"> Ajustar resolución al aspecto de la imagen</label>
           <label class="row" style="align-items:center;gap:6px;font-size:11px;margin-bottom:4px;"><input type="checkbox" id="i2vToLlm" style="width:auto;margin:0;"> Enviar la imagen a los dos LLM (modelo con visión)</label>
           <div class="hint" style="font-size:10px;">H3 la usa como first_frame en su pase; LTX la ancla en el latente (LTXVImgToVideoInplace) en el suyo. Elige estilos I2V en los system prompts.</div>
+          <div class="row" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);">
+            <label>Último fotograma <span class="hint">(opcional)</span></label>
+            <div class="vc-dropzone" id="endFrameDropzone">
+              <input type="file" id="endFrameFileInput" accept="image/*" style="display:none;">
+              <div id="endFramePlaceholder" class="vc-drop-ph">Clic o arrastra la imagen en la que debe terminar el vídeo</div>
+              <div id="endFramePreview" class="vc-drop-preview" style="display:none;">
+                <img id="endFrameImg" alt="Último fotograma">
+                <button type="button" id="endFrameClear" class="ghost btn-mini vc-drop-clear" title="Quitar último fotograma">✕</button>
+              </div>
+            </div>
+            <div class="hint" style="font-size:10px;margin-top:3px;">Se ancla en los dos pases (last_frame en H3, último frame del latente en LTX). Con Video Concatenation se usa su imagen final.</div>
+          </div>
         </div>
       </div>
 
@@ -359,6 +371,60 @@
       </div>
 
       <div class="panel">
+        <h2>Refinado de elementos (Face / Hand / Body Refine)</h2>
+        <div class="seed-toggle"><div class="seg" id="segFaceRefineOn">Activo</div><div class="seg on" id="segFaceRefineOff">Desactivado</div></div>
+        <div id="faceRefineControls" style="display:none;margin-top:8px;">
+          <div class="row"><label>Elemento a refinar</label>
+            <select id="faceRefineTarget">
+              <option value="face" selected>Rostro</option>
+              <option value="hands">Manos</option>
+              <option value="face_hands">Combo: rostro + manos (2 pasadas)</option>
+              <option value="hair">Cabello</option>
+              <option value="skin">Piel</option>
+              <option value="body">Cuerpo / persona</option>
+            </select>
+          </div>
+          <div class="row"><label>Resolución de recorte</label><select id="faceRefineCanvasMode"><option value="512" selected>512×512 (menos VRAM, más rápido)</option><option value="768">768×768 (más detalle, nativo H3)</option></select></div>
+          <div class="row slider-row"><label>Pasos</label><input type="range" id="faceRefineSteps" min="2" max="16" step="1" value="4"><div class="slider-val" id="faceRefineStepsVal">4</div></div>
+          <div class="row slider-row"><label>Denoise</label><input type="range" id="faceRefineDenoise" min="0.15" max="0.55" step="0.05" value="0.35"><div class="slider-val" id="faceRefineDenoiseVal">0.35</div></div>
+          <div class="row slider-row"><label>Suavizado de borde</label><input type="range" id="faceRefineFeather" min="4" max="32" step="2" value="16"><div class="slider-val" id="faceRefineFeatherVal">16 px</div></div>
+          <div class="row slider-row"><label title="Contexto alrededor del elemento detectado. Más bajo = el elemento ocupa más del recorte.">Factor de recorte <span class="hint" id="faceRefineCropHint">(por defecto)</span></label><input type="range" id="faceRefineCrop" min="1.2" max="3.5" step="0.1" value="3"><div class="slider-val" id="faceRefineCropVal">3.0x</div></div>
+          <div class="row"><label>Modo de selección</label>
+            <select id="faceRefineSelectMode">
+              <option value="largest_face" selected>1 objetivo (el más grande)</option>
+              <option value="dual_faces">2 objetivos (refina los dos más grandes)</option>
+              <option value="centre_most">1 objetivo (el más centrado)</option>
+              <option value="left_most">1 objetivo (a la izquierda)</option>
+              <option value="right_most">1 objetivo (a la derecha)</option>
+              <option value="second_face">1 objetivo (solo el segundo)</option>
+            </select>
+          </div>
+          <div class="row" id="refFaceRow">
+            <label>Caras de referencia <span class="hint">(identidad, opcional)</span></label>
+            <div class="ref-faces">
+              <div class="vc-dropzone" id="refFace1Dropzone">
+                <input type="file" id="refFace1FileInput" accept="image/*" style="display:none;">
+                <div id="refFace1Placeholder" class="vc-drop-ph">Cara 1 (clic o arrastrar)</div>
+                <div id="refFace1Preview" class="vc-drop-preview" style="display:none;">
+                  <img id="refFace1Img" alt="Cara de referencia 1">
+                  <button type="button" id="refFace1Clear" class="ghost btn-mini vc-drop-clear" title="Quitar referencia 1">✕</button>
+                </div>
+              </div>
+              <div class="vc-dropzone" id="refFace2Dropzone">
+                <input type="file" id="refFace2FileInput" accept="image/*" style="display:none;">
+                <div id="refFace2Placeholder" class="vc-drop-ph">Cara 2 (clic o arrastrar)</div>
+                <div id="refFace2Preview" class="vc-drop-preview" style="display:none;">
+                  <img id="refFace2Img" alt="Cara de referencia 2">
+                  <button type="button" id="refFace2Clear" class="ghost btn-mini vc-drop-clear" title="Quitar referencia 2">✕</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="hint" style="margin-top:4px;font-size:10px;">Sigue el elemento, lo regenera con MiniMax H3 a denoise bajo y lo pega en el vídeo final, antes de interpolar y escalar. Usa el UNet H3 elegido y sus LoRAs salvo las turbo (dejan ruido a denoise bajo). Para un clip ya hecho: ✨ Refinar en el reproductor.</div>
+      </div>
+
+      <div class="panel">
         <h2>Interpolación de frames</h2>
         <div class="seed-toggle"><div class="seg" id="segRifeOn">Activo</div><div class="seg on" id="segRifeOff">Desactivado</div></div>
         <div id="rifeControls" style="display:none;margin-top:8px;">
@@ -479,6 +545,7 @@
           <div class="vid-actions">
             <button class="vid-action-btn" id="btnDownload1" title="Descargar vídeo" style="display:none;" type="button">⬇ Descargar</button>
             <button class="vid-action-btn" id="btnSaveFrame1" title="Usar el frame actual como imagen de inicio" style="display:none;" type="button">📸 Frame → inicio</button>
+            <button class="vid-action-btn" id="btnFaceRefine1" title="Refinar rostro, manos o cuerpo de este clip con H3 (ajustes del panel Refinado de elementos). Mejor antes de interpolar o escalar" style="display:none;" type="button">✨ Refinar</button>
             <button class="vid-action-btn" id="btnInterpolate1" title="Interpolar este clip (motor y multiplicador del panel)" style="display:none;" type="button">⚡ Interpolar</button>
             <button class="vid-action-btn" id="btnRtxUpscale1" title="Super Resolution de este clip con el motor del panel (RTX VSR o RelayVSR)" style="display:none;" type="button">🔍 Upscale</button>
             <button class="vid-action-btn" id="btnLoadMeta1" title="Recuperar parámetros del workflow de este vídeo" disabled type="button">📋 Workflow</button>

@@ -52,9 +52,9 @@ function fmtMs(ms){
   return `${String(Math.floor(s/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;
 }
 
-function startTimer(promptId, slot){
+function startTimer(promptId, slot, start = Date.now()){
   if(timers[promptId]) return;
-  const t = { start: Date.now(), iv: null };
+  const t = { start, iv: null };
   const el = $("time"+slot);
   t.iv = setInterval(() => {
     if(!timers[promptId]) return;
@@ -729,7 +729,8 @@ async function handlePromptDone(promptId) {
 
     const timings = extractTimings(entry, CONFIG.N);
     const clientResult = stopTimer(promptId);
-    const tTotal = (timings && timings.total != null) ? fmtMs(timings.total) :
+    // En un reenvío, el backend solo mide el segundo intento: manda el reloj del cliente.
+    const tTotal = (timings && timings.total != null && !(clientResult && retriedPrompts.has(promptId))) ? fmtMs(timings.total) :
                    (clientResult ? fmtMs(clientResult.total) : null);
     const t1 = (timings && timings.t1 != null) ? fmtMs(timings.t1) : null;
     const t2 = (timings && timings.t2 != null) ? fmtMs(timings.t2) : null;
@@ -1145,6 +1146,82 @@ async function deletePrompt(){
   selectedPromptKey = null;
   loadPrompts(true);
   log(`Prompt eliminado.`, "l-ok");
+}
+
+// Rama de modelo propia del refinado de elementos (H3 FaceRefine): la cadena H3 del pase
+// con shift 3 y sin LoRAs turbo/destiladas. Con shift 12 un denoise de 0.35 arranca en
+// sigma 0.87 y cambia la cara (con 3, en 0.62); las turbo dejan manchas de ruido a sigmas bajas.
+const H3_REFINE_SHIFT = 3.0;
+const H3_TURBO_LORA_RE = /turbo|distil|dmd|lightning|lightx2v|hyperflow|(^|[_-])\d{1,2}step/i;
+function h3RefineBranch(g, ref){
+  let hasShift = false;
+  const clone = (ref) => {
+    const src = g[ref[0]];
+    if(!src.inputs.model) return ref;  // cargador: compartido con el pase
+    const node = JSON.parse(JSON.stringify(src));
+    node.inputs.model = clone(src.inputs.model);
+    if(src.class_type === "MiniMaxH3SigmaShift"){ node.inputs.shift_video = H3_REFINE_SHIFT; hasShift = true; }
+    if(src.class_type === "H3PowerLoraStack"){
+      const keys = Object.keys(node.inputs).filter(k => /^lora_\d+$/.test(k)), loras = keys.map(k => node.inputs[k]);
+      keys.forEach(k => delete node.inputs[k]);
+      const kept = loras.filter(l => !H3_TURBO_LORA_RE.test(l.lora.split("/").pop()));
+      if(!kept.length) return node.inputs.model;
+      kept.forEach((l, i) => { node.inputs[`lora_${i + 1}`] = l; });
+    }
+    if(JSON.stringify(node) === JSON.stringify(src)) return ref;
+    g[`fr_${ref[0]}`] = node;
+    return [`fr_${ref[0]}`, ref[1]];
+  };
+  const out = clone(ref);
+  if(hasShift) return out;
+  // Cadena sin nodo de shift (p. ej. UNet dedicado del pase 2): usaría el 12 de fábrica.
+  g.fr_shift = { class_type: "MiniMaxH3SigmaShift", inputs: { model: out, shift_video: H3_REFINE_SHIFT, shift_audio: 3.0 }, _meta: { title: "Sigma Shift (refinado)" } };
+  return ["fr_shift", 0];
+}
+// euler fijo: con UNets destilados, res_multistep deja un punteado en la piel.
+const H3_REFINE_SAMPLER = "euler";
+function h3RefineSampler(g){
+  g.fr_sampler_sel = { class_type: "KSamplerSelect", inputs: { sampler_name: H3_REFINE_SAMPLER }, _meta: { title: "Sampler (refinado)" } };
+  return ["fr_sampler_sel", 0];
+}
+
+function pruneGraph(g, outputs){
+  const keep = new Set();
+  const stack = outputs.filter(id => g[id]);
+  while(stack.length){
+    const id = stack.pop();
+    if(keep.has(id)) continue;
+    keep.add(id);
+    for(const v of Object.values(g[id].inputs || {})){
+      if(Array.isArray(v) && v.length === 2 && typeof v[0] === "string" && g[v[0]]) stack.push(v[0]);
+    }
+  }
+  for(const id of Object.keys(g)) if(!keep.has(id)) delete g[id];
+}
+
+// Sin ningún elemento detectado, H3FaceTrackCrop aborta el prompt y se perdería el vídeo:
+// se reenvía sin esa pasada (el resto sale de la caché de ComfyUI). Las variantes van de
+// una en una, así que basta con recordar el último envío.
+let h3LastSubmitted = null;   // { promptId, graph, seed, varIndex, start }
+const retriedPrompts = new Set();
+function h3RetryWithoutUndetected(pid, error, submit){
+  const sent = h3LastSubmitted;
+  if(!sent || sent.promptId !== pid || !activeJob) return null;
+  const crop = sent.graph[error.node_id];
+  if(crop?.class_type !== "H3FaceTrackCrop" || !/detected/i.test(error.exception_message || "")) return null;
+  const g = JSON.parse(JSON.stringify(sent.graph));
+  const links = () => Object.values(g).flatMap(n => Object.entries(n.inputs || {}).filter(([, v]) => Array.isArray(v) && v.length === 2).map(([k, v]) => [n, k, v]));
+  const used = new Set(links().map(([, , v]) => String(v[0])));
+  const outputs = Object.keys(g).filter(id => !used.has(id));
+  const stitch = Object.keys(g).find(id => g[id].class_type === "H3FaceStitch" && String(g[id].inputs.transform[0]) === String(error.node_id));
+  for(const [n, k, v] of links()) if(String(v[0]) === stitch) n.inputs[k] = crop.inputs.images;
+  pruneGraph(g, outputs);
+  if((activeJob.onDemand || activeJob.isFaceRefineOnly) && !Object.values(g).some(n => n.class_type === "H3FaceStitch")){
+    log("⚠️ No se ha detectado el elemento en el clip: no hay nada que refinar.", "l-warn");
+    return null;
+  }
+  log(`⚠️ ${crop._meta.title}: no se ha detectado nada; se reenvía la variante sin esa pasada.`, "l-warn");
+  return submit(g, sent.seed, sent.varIndex, sent.start).then(newPid => { retriedPrompts.add(newPid); return newPid; });
 }
 
 // --- LORA STATE ---

@@ -219,6 +219,7 @@ function defaultState(){
     i2v: { strength: 1.0, fitRes: true, llmImage: true },
     rife: { enabled: false, engine: "rtx", multiplier: 2, model: "rife_v4.26.safetensors" },
     rtx: { enabled: false, engine: "rtx", quality: "HIGHBITRATE_ULTRA", scale: 2, detail: 1.0 },
+    faceRefine: { enabled: false, target: "face", canvas: 512, steps: 4, denoise: 0.35, feather: 16, cropFactor: null, select: "largest_face" },
     postfx: { enabled: false, lut: { enabled: true, name: "", strength: 0.8 }, vignette: { enabled: false, intensity: 0.25 }, grain: { enabled: false, power: 0.15 } },
     videoConcat: defaultVideoConcat(),
     prefix: "video/LTXH3",
@@ -291,6 +292,23 @@ function saveState(){
 }
 
 // --- SYSTEM PROMPTS DEL LLM (por familia; por defecto los del grafo + I2V) ---
+// Estilo "Movimiento de cámara": geometría y reglas comunes a los dos modelos.
+const CAM_GEOMETRY = `WHEN THE USER ASKS THE CAMERA TO TRAVEL SOMEWHERE, work out the geometry first (silently, never output this reasoning):
+1. Destination: find in the image where the camera must end. Note its screen side (left or right) and whether it is nearer or farther than the subject.
+2. Path: the camera travels toward that screen side, forward or backward as needed. If the subject must stay framed, the camera pans toward the opposite side while it travels.
+3. Parallax: the destination grows and enters the foreground on its own side of the frame. It never slides behind the subject. The background behind the subject slides toward the destination side and leaves the frame there, while the opposite side of the set enters from the other edge.
+4. End frame: decide what is large in the foreground, where the subject stands in the frame and at what size, and what is behind. After a long move the first-frame background is no longer behind the subject: the opposite side of the set is.
+For anything else (push in, tilt, handheld, static shot, no camera instruction) skip these steps.
+
+EXAMPLE (a man in front of a bookcase, a fireplace far on the right; the user asks to circle to the fireplace keeping him framed): "The camera travels right and forward, all the way to the fireplace, while panning left to keep the man in frame. The bookcase behind him slides off the right edge and the opposite side of the room enters from the left. The camera stops beside the fireplace: its mantel is large and close on the right, the man stands in the left third, smaller, full figure, with the opposite side of the room behind him. He stays still, looking straight into the lens."`;
+const CAM_RULES = `- Give directions only by screen side (left, right, forward, back) and by landmarks visible in the image. The words "clockwise", "counter-clockwise", "circular", "orbit" and "arc" are forbidden in your output, even if the user writes them: replace them with the side the camera travels toward and the pan. If they conflict with the destination, follow the destination.
+- Camera treatment: follow the user's words literally and keep their intensity (handheld, shoulder-mounted micro-movements, locked-off tripod, slow drift...). If the user does not mention the camera, freely choose the treatment that best serves the action (handheld, a slight reframe, a gentle push, a static frame), but stay in the same spot: never send the camera to another part of the set on your own.
+- A move with a destination covers the whole distance and reaches the end frame before the shot ends. For those moves, never write "small amplitude", "subtle" or an opening static hold unless the user asks for it.
+- Always state the end frame explicitly, keeping the end point and the subject position the user asked for.
+- Background check for moves that travel around the subject: list what is behind the subject in the first image (windows, plants, furniture). Those things must be written as sliding out of the frame on the destination side, and must NOT be named behind the subject in the end frame. There, write "the opposite side of the room" (or street, garden...), naming only what a mirror or the image edge reveals of it.
+- If the subject must stay still, say it once and plainly. If the user wants the subject to follow the camera with their eyes, write that they keep looking straight into the lens; never that they look or turn toward the destination.
+- Do not invent gestures, steps, hand movements or dialogue that the user did not ask for.
+- Do not inventory the room: the image already provides it. Name only the subject and the landmarks the camera uses.`;
 const SP_DEFAULTS = {
   ltx: {
     graph: { name: "T2V (grafo)", prompt: BASE_GRAPH[NC.LLM_LTX].inputs.system },
@@ -304,6 +322,16 @@ Follow these strict rules for LTX-2.5:
 3. Specify camera behavior in natural cinematographic language (e.g., static shot with subtle handheld tremor, slow dolly in, smooth pan).
 4. Include rich diegetic audio and foley cues at the end of the paragraph (ambient sounds, mechanical clanks, fire crackling, water hissing, footsteps, alarms, or voice tone and quoted dialogue if requested) so LTX-2.5 synthesizes synchronized audio.
 5. Output ONLY a single paragraph in plain English. Do NOT include titles, bullet points, section headers, timestamps, markdown, or introductory remarks.` },
+    cam: { name: "I2V · Movimiento de cámara", prompt: `You are a camera director writing prompts for the LTX-2.5 Audio-Video model (Image-to-Video mode). The shot is defined by the camera move the user asks for; everything else supports it.
+You receive the first-frame image and the user's instructions (in Spanish or English).
+
+${CAM_GEOMETRY}
+
+Write one paragraph in plain English, 90 to 160 words, in this order: visual style and "one continuous shot"; the subject and their starting position in one short sentence; the camera move or treatment (direction, path and pan if it travels); how the landmarks shift on screen, only if it travels; the end frame; what the subject does; one short closing sentence with the ambient sound.
+
+RULES:
+${CAM_RULES}
+- Output ONLY the paragraph: no titles, lists, timestamps, markdown or introductory remarks.` },
   },
   h3: {
     graph: { name: "T2VA (grafo)", prompt: BASE_GRAPH[NC.LLM_H3].inputs.system },
@@ -326,8 +354,38 @@ RULES:
 - Ground every visual detail in the attached image (<Picture 1>) and the user's instructions.
 - Describe concrete, observable physical movements; never use abstract psychological fillers.
 - Output ONLY the final prompt text starting with "For the target video...".` },
+    cam: { name: "I2VA · Movimiento de cámara", prompt: `You are a camera director writing prompts for MiniMax H3 Image-to-Video with Audio (I2VA). The shot is defined by the camera move the user asks for; everything else supports it.
+You receive the first-frame image (<Picture 1>) and the user's instructions (in Spanish or English).
+
+${CAM_GEOMETRY}
+
+Your output MUST follow this exact structure and section order, in English, with no markdown fences, no commentary and no extra text:
+
+For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.
+
+integrated_multimodal_description: [Shot 1] <Visual style>, one continuous shot. <The subject and their starting position in <Picture 1>, in one short sentence>. <The camera move or treatment: direction, path and pan if it travels>. <How the landmarks shift on screen, only if it travels>. <The end frame>. <What the subject does>.
+
+overall_soundscape: <1 or 2 sentences of continuous ambient sound and foley>.
+
+non_diegetic_music: <1 sentence, or N/A if the user does not ask for music>.
+
+RULES:
+${CAM_RULES}
+- Output ONLY the final prompt text, in the structure above.` },
   },
 };
+// Con último fotograma, se añade al system prompt elegido (sirve para cualquier estilo).
+function endFrameSystemNote(model, frames, imagesAttached){
+  const seen = imagesAttached ? " The attached images are, in this order, the first frame and the last frame." : "";
+  if(model === "ltx") return `\n\nLAST FRAME: the video must end exactly on a second reference image.${seen} Describe the continuous path that leads from the first frame to it, and finish on that composition. If it differs from the user's text, the last image wins.`;
+  return `\n\nLAST FRAME: the video must end exactly on a second reference image, <Picture 2>.${seen} Replace the first line of the output with this exact line:
+${h3EndFrameLine(frames)}
+In [Shot 1], describe the continuous path that leads from <Picture 1> to <Picture 2>, and finish on the composition of <Picture 2>. If it differs from the user's text, <Picture 2> wins.`;
+}
+// Línea oficial FL2VA; la duración es la real de H3 (17k+5 fotogramas).
+function h3EndFrameLine(frames){
+  return `How the reference pictures align with the target video — <Picture 1> (from Shot 1) aligns with the 0.00-second mark of the target video; <Picture 2> (from Shot 1) aligns with the ${(alignH3Frames(frames) / FPS).toFixed(2)}-second mark of the target video.`;
+}
 const SP_KEY = "ltxh3_sysprompts_v1";
 function loadSpStore(){
   try { const s = JSON.parse(localStorage.getItem(SP_KEY) || "{}"); return { ltx: s.ltx || {}, h3: s.h3 || {} }; }
@@ -390,7 +448,7 @@ document.querySelectorAll("[data-sp-action]").forEach(btn => btn.addEventListene
     delete spStore[model][key];
     state.sp[model] = "graph";
   }
-  saveSpStore(); renderSp(model); saveState();
+  saveSpStore(); renderSp(model); renderVcSectionCards(); saveState();
 }));
 
 // --- SAMPLERS / SCHEDULERS (del backend; lista corta de respaldo) ---
@@ -1031,6 +1089,103 @@ function llmTarget(llm){
   return { url, model: model || llm.model };
 }
 
+// --- UI: REFINADO DE ELEMENTOS (ComfyUI-H3-FaceRefine) ---
+const ELEMENT_REFINE = {
+  face:  { label: "Rostro", detector: "face_yolov8m.pt", cropFactor: 3.0, prompt: "same person, same facial expression, natural skin texture, ultra high detail, sharp focus" },
+  hands: { label: "Manos", detector: "hand_yolov8s.pt", cropFactor: 2.8, prompt: "detailed realistic hands, 5 distinct fingers, natural fingernails, high quality skin texture, sharp focus" },
+  hair:  { label: "Cabello", detector: "hair_yolov8n-seg_60.pt", cropFactor: 2.2, prompt: "detailed strands of hair, natural hair flow, clean scalp, high definition, sharp focus" },
+  skin:  { label: "Piel", detector: "skin_yolov8m-seg_400.pt", cropFactor: 2.5, prompt: "smooth natural skin texture, realistic pores, fine details, sharp focus, 8k" },
+  body:  { label: "Cuerpo", detector: "person_yolov8m-seg.pt", cropFactor: 1.3, prompt: "detailed clothing fabric, realistic anatomy, natural posture, ultra high definition" },
+};
+const REF_FACE_PROMPT = "<Picture 1> photorealistic face of this person, realistic eyes, detailed facial features, natural skin texture";
+// Pasadas en cadena: una, o dos en el combo rostro + manos y con dos objetivos.
+function refinePasses(fr){
+  const combo = fr.target === "face_hands", dual = fr.select === "dual_faces";
+  const el = combo ? "face" : fr.target;
+  const ranked = ["centre_most", "left_most", "right_most"].includes(fr.select);
+  const passes = [{ el, select: ranked ? fr.select : "largest_face", index: fr.select === "second_face" ? 1 : 0 }];
+  if(combo) passes.push({ el: "hands", select: "largest_face", index: 0 });
+  else if(dual) passes.push({ el, select: "largest_face", index: 1 });
+  return passes;
+}
+const refineLabel = (fr) => [...new Set(refinePasses(fr).map(p => ELEMENT_REFINE[p.el].label))].join(" + ") + (fr.target !== "face_hands" && fr.select === "dual_faces" ? " ×2" : "");
+function renderFaceRefine(){
+  const fr = state.faceRefine;
+  $("segFaceRefineOn").classList.toggle("on", fr.enabled);
+  $("segFaceRefineOff").classList.toggle("on", !fr.enabled);
+  $("faceRefineControls").style.display = fr.enabled ? "block" : "none";
+  $("faceRefineTarget").value = fr.target;
+  $("faceRefineCanvasMode").value = String(fr.canvas);
+  $("faceRefineSteps").value = fr.steps; $("faceRefineStepsVal").textContent = fr.steps;
+  $("faceRefineDenoise").value = fr.denoise; $("faceRefineDenoiseVal").textContent = fr.denoise.toFixed(2);
+  $("faceRefineFeather").value = fr.feather; $("faceRefineFeatherVal").textContent = fr.feather + " px";
+  const passes = refinePasses(fr);
+  const crop = fr.cropFactor ?? ELEMENT_REFINE[passes[0].el].cropFactor;
+  $("faceRefineCrop").value = crop; $("faceRefineCropVal").textContent = crop.toFixed(1) + "x";
+  $("faceRefineCropHint").textContent = fr.cropFactor == null ? "(por defecto)" : "(doble clic: por defecto)";
+  $("faceRefineSelectMode").value = fr.select;
+  // Las referencias de identidad solo valen para rostros; la segunda, con dos objetivos.
+  $("refFaceRow").style.display = passes[0].el === "face" ? "" : "none";
+  $("refFace2Dropzone").style.display = passes[1]?.el === "face" ? "" : "none";
+}
+const refineSet = (fn) => () => { fn(state.faceRefine); renderFaceRefine(); saveState(); };
+$("segFaceRefineOn").addEventListener("click", refineSet(fr => fr.enabled = true));
+$("segFaceRefineOff").addEventListener("click", refineSet(fr => fr.enabled = false));
+$("faceRefineTarget").addEventListener("change", refineSet(fr => { fr.target = $("faceRefineTarget").value; fr.cropFactor = null; }));
+$("faceRefineCanvasMode").addEventListener("change", refineSet(fr => fr.canvas = parseInt($("faceRefineCanvasMode").value, 10)));
+$("faceRefineSteps").addEventListener("input", refineSet(fr => fr.steps = parseInt($("faceRefineSteps").value, 10)));
+$("faceRefineDenoise").addEventListener("input", refineSet(fr => fr.denoise = parseFloat($("faceRefineDenoise").value)));
+$("faceRefineFeather").addEventListener("input", refineSet(fr => fr.feather = parseInt($("faceRefineFeather").value, 10)));
+$("faceRefineCrop").addEventListener("input", refineSet(fr => fr.cropFactor = parseFloat($("faceRefineCrop").value)));
+$("faceRefineCrop").addEventListener("dblclick", refineSet(fr => fr.cropFactor = null));
+$("faceRefineSelectMode").addEventListener("change", refineSet(fr => fr.select = $("faceRefineSelectMode").value));
+
+// Caras de referencia (identidad), guardadas en IndexedDB como la imagen de inicio.
+const refFaces = [null, null];
+function showRefFace(slot){
+  const face = refFaces[slot - 1], img = $(`refFace${slot}Img`);
+  if(face) img.src = face.dataUrl; else img.removeAttribute("src");
+  $(`refFace${slot}Preview`).style.display = face ? "" : "none";
+  $(`refFace${slot}Placeholder`).style.display = face ? "none" : "";
+}
+function handleRefFaceFile(slot, file, opts = {}){
+  if(!file || !/^image\//.test(file.type || "image/png")){ log("⚠️ Solo se admiten imágenes como cara de referencia.", "l-warn"); return; }
+  const reader = new FileReader();
+  reader.onload = () => {
+    refFaces[slot - 1] = { file, dataUrl: reader.result, uploaded: null };
+    showRefFace(slot);
+    if(opts.restored) return;
+    storeInputImage(file, `refFace${slot}`);
+    log(`👤 Cara de referencia ${slot} cargada: ${file.name || "imagen"}.`, "l-ok");
+  };
+  reader.readAsDataURL(file);
+}
+function clearRefFace(slot){ refFaces[slot - 1] = null; storeInputImage(null, `refFace${slot}`); showRefFace(slot); }
+async function loadRefFaceFromComfy(slot, media){
+  try {
+    const r = await fetch(mediaViewUrl(media));
+    if(!r.ok) throw new Error("HTTP " + r.status);
+    const blob = await r.blob();
+    const file = new File([blob], media.filename, { type: blob.type || "image/png" });
+    handleRefFaceFile(slot, file, { restored: true });
+    storeInputImage(file, `refFace${slot}`);
+  } catch(e){ clearRefFace(slot); log(`⚠️ No se pudo recuperar la cara de referencia ${slot}: ${e.message}`, "l-warn"); }
+}
+[1, 2].forEach(slot => {
+  const dz = $(`refFace${slot}Dropzone`), input = $(`refFace${slot}FileInput`);
+  dz.addEventListener("click", () => input.click());
+  input.addEventListener("click", (e) => e.stopPropagation());
+  input.addEventListener("change", () => { if(input.files[0]) handleRefFaceFile(slot, input.files[0]); input.value = ""; });
+  $(`refFace${slot}Clear`).addEventListener("click", (e) => { e.stopPropagation(); clearRefFace(slot); });
+  dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("drag"); });
+  dz.addEventListener("dragleave", () => dz.classList.remove("drag"));
+  dz.addEventListener("drop", (e) => {
+    dz.classList.remove("drag");
+    if(e.dataTransfer.files && e.dataTransfer.files.length){ e.preventDefault(); handleRefFaceFile(slot, e.dataTransfer.files[0]); }
+  });
+  enableInterUIDrop(dz, (file) => handleRefFaceFile(slot, file));
+});
+
 // --- UI: POST (INTERPOLACIÓN / RTX / COLOR GRADING) ---
 $("postFxLutSelect").innerHTML = `<option value="">${AVAILABLE_LUTS.length ? "-- Seleccionar LUT (.cube) --" : "-- Sin LUTs (.cube) disponibles --"}</option>`
   + AVAILABLE_LUTS.map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n.replace(/\.cube$/i, ""))}</option>`).join("");
@@ -1142,14 +1297,63 @@ enableInterUIDrop($("dropzone"), (file) => handleImageFile(file));
 $("btnClearInput").addEventListener("click", () => { inputImage = null; showInputImage(); storeInputImage(null); syncSpWithImage(false); log("Imagen de inicio quitada: texto a vídeo.", "l-ok"); });
 // Con imagen, los estilos T2V por defecto pasan a su variante I2V (y al revés); los propios no se tocan.
 function syncSpWithImage(hasImage){
-  const [from, to] = hasImage ? ["graph", "i2v"] : ["i2v", "graph"];
-  const changed = ["ltx", "h3"].filter(m => state.sp[m] === from);
+  const [from, to] = hasImage ? [["graph"], "i2v"] : [["i2v", "cam"], "graph"];
+  const changed = ["ltx", "h3"].filter(m => from.includes(state.sp[m]));
   changed.forEach(m => { state.sp[m] = to; renderSp(m); });
   if(changed.length){ saveState(); log(`ℹ️ System prompts en modo ${hasImage ? "I2V" : "T2V"} (${changed.map(m => MODEL_LABEL[m]).join(", ")}).`, "l-info"); }
 }
 $("i2vStrength").addEventListener("input", () => { state.i2v.strength = parseFloat($("i2vStrength").value); $("i2vStrengthVal").textContent = state.i2v.strength.toFixed(2); saveState(); });
 $("i2vFitRes").addEventListener("change", () => { state.i2v.fitRes = $("i2vFitRes").checked; saveState(); });
 $("i2vToLlm").addEventListener("change", () => { state.i2v.llmImage = $("i2vToLlm").checked; saveState(); });
+
+// --- ÚLTIMO FOTOGRAMA (opcional, solo con imagen de inicio) ---
+// Video Concatenation tiene su propia imagen final (vcFinalEndImage).
+let endImage = null;
+function showEndImage(){
+  const has = !!endImage;
+  if(has) $("endFrameImg").src = endImage.dataUrl; else $("endFrameImg").removeAttribute("src");
+  $("endFramePreview").style.display = has ? "" : "none";
+  $("endFramePlaceholder").style.display = has ? "none" : "";
+}
+function handleEndImageFile(file, opts = {}){
+  if(!file || !/^image\//.test(file.type || "image/png")){ log("⚠️ Solo se admiten imágenes como último fotograma.", "l-warn"); return; }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      endImage = { file, dataUrl: reader.result, w: img.naturalWidth, h: img.naturalHeight, uploaded: null };
+      showEndImage();
+      if(opts.restored) return;
+      storeInputImage(file, "endImage");
+      log(`🏁 Último fotograma cargado: ${file.name || "imagen"}.`, "l-ok");
+      if(Math.abs((endImage.w / endImage.h) / (state.width / state.height) - 1) > 0.05) log("ℹ️ El último fotograma tiene otra proporción: se recortará al centro.", "l-info");
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+}
+function clearEndImage(){ endImage = null; storeInputImage(null, "endImage"); showEndImage(); }
+async function loadEndImageFromComfy(media){
+  try {
+    const r = await fetch(mediaViewUrl(media));
+    if(!r.ok) throw new Error("HTTP " + r.status);
+    const blob = await r.blob();
+    const file = new File([blob], media.filename, { type: blob.type || "image/png" });
+    handleEndImageFile(file, { restored: true });
+    storeInputImage(file, "endImage");
+  } catch(e){ clearEndImage(); log("⚠️ No se pudo recuperar el último fotograma: " + e.message, "l-warn"); }
+}
+$("endFrameDropzone").addEventListener("click", () => $("endFrameFileInput").click());
+$("endFrameFileInput").addEventListener("click", (e) => e.stopPropagation());
+$("endFrameFileInput").addEventListener("change", (e) => { if(e.target.files[0]) handleEndImageFile(e.target.files[0]); e.target.value = ""; });
+$("endFrameClear").addEventListener("click", (e) => { e.stopPropagation(); clearEndImage(); log("Último fotograma quitado.", "l-ok"); });
+$("endFrameDropzone").addEventListener("dragover", (e) => { e.preventDefault(); $("endFrameDropzone").classList.add("drag"); });
+$("endFrameDropzone").addEventListener("dragleave", () => $("endFrameDropzone").classList.remove("drag"));
+$("endFrameDropzone").addEventListener("drop", (e) => {
+  $("endFrameDropzone").classList.remove("drag");
+  if(e.dataTransfer.files && e.dataTransfer.files.length){ e.preventDefault(); handleEndImageFile(e.dataTransfer.files[0]); }
+});
+enableInterUIDrop($("endFrameDropzone"), (file) => handleEndImageFile(file));
 
 // La imagen de inicio sobrevive a recargas (IndexedDB: puede pesar varios MB).
 function inputImageDB(){
@@ -1174,6 +1378,12 @@ async function restoreInputImage(){
     const store = db.transaction("media").objectStore("media");
     const req = store.get("inputImage");
     req.onsuccess = () => { if(req.result && !inputImage) handleImageFile(req.result, { restored: true }); };
+    const reqLast = store.get("endImage");
+    reqLast.onsuccess = () => { if(reqLast.result && !endImage) handleEndImageFile(reqLast.result, { restored: true }); };
+    [1, 2].forEach(slot => {
+      const req = store.get(`refFace${slot}`);
+      req.onsuccess = () => { if(req.result && !refFaces[slot - 1]) handleRefFaceFile(slot, req.result, { restored: true }); };
+    });
     const reqEnd = store.get("vcFinalEndImage");
     reqEnd.onsuccess = () => { if(reqEnd.result && !vcFinalEndImage && typeof handleVcFinalEndFile === "function") handleVcFinalEndFile(reqEnd.result, { restored: true }); };
   } catch(e){ console.warn("No se pudo recuperar la imagen:", e); }
@@ -1271,20 +1481,6 @@ inputZoom.onSwipe(dir => { if(inputIsFullscreen()) navigateKrea2Recent(dir); });
 // --- CONSTRUCCIÓN DEL GRAFO ---
 // Conserva solo los nodos alcanzables desde las salidas: así lo que se desactiva
 // (Ollama en modo manual, el refinado en "solo pase 1"...) no se ejecuta.
-function pruneGraph(g, outputs){
-  const keep = new Set();
-  const stack = outputs.filter(id => g[id]);
-  while(stack.length){
-    const id = stack.pop();
-    if(keep.has(id)) continue;
-    keep.add(id);
-    for(const v of Object.values(g[id].inputs || {})){
-      if(Array.isArray(v) && v.length === 2 && typeof v[0] === "string" && g[v[0]]) stack.push(v[0]);
-    }
-  }
-  for(const id of Object.keys(g)) if(!keep.has(id)) delete g[id];
-}
-
 function applyModels(g, m, models, model, opts = {}){
   g[m.UNET].inputs.unet_name = models.unet;
   g[m.CLIP].inputs.clip_name = models.clip;
@@ -1486,6 +1682,58 @@ function appendPost(g, images, rife, rtx, prefixId, fx, seed){
   return ref;
 }
 
+// Recorta y sigue cada elemento, lo re-muestrea con H3 a denoise bajo y lo pega de vuelta.
+// scene = { prompt, image } de la toma (null si hay varias secciones o es un clip ya generado).
+function appendElementRefine(g, H, images, job, scene){
+  const fr = job.faceRefine, model = h3RefineBranch(g, g[H.GUIDER].inputs.model);
+  let ref = images;
+  refinePasses(fr).forEach((pass, i) => {
+    const el = ELEMENT_REFINE[pass.el], n = i + 1, id = (k) => `fr${n}_${k}`;
+    const add = (k, class_type, inputs, title) => { g[id(k)] = { class_type, inputs, _meta: { title: `${title} (${el.label} ${n})` } }; };
+    const faceName = pass.el === "face" ? job.refFaceNames?.[i] : null;
+    if(faceName) add("ref", "LoadImage", { image: faceName }, "Cara de referencia");
+    add("crop", "H3FaceTrackCrop", {
+      images: ref, detector: el.detector, confidence: 0.35, crop_factor: fr.cropFactor ?? el.cropFactor,
+      canvas_width: fr.canvas, canvas_height: fr.canvas, canvas_mode: "manual",
+      smooth_window: 21, size_smooth_window: 51, smooth_method: "gaussian", size_mode: "per_frame",
+      ...(faceName ? { identity_reference: [id("ref"), 0] } : {}),
+      identity_track: !!faceName, identity_threshold: 0.28, identity_model: "insightface",
+      select: pass.select, select_index: pass.index, fallback_detector: "none", fallback_head_frac: 0.5,
+      cut_detection: "none", cut_threshold: 3.0, absent_shots: "off", X: 0, Y: 0, frame_index: 0,
+    }, "Seguir y recortar");
+    let prompt = faceName ? REF_FACE_PROMPT : el.prompt;
+    const refImage = faceName ? [id("ref"), 0] : scene?.image;
+    if(!faceName && Array.isArray(scene?.prompt)){
+      add("prompt", "StringConcatenate", { string_a: scene.prompt, string_b: el.prompt, delimiter: ", " }, "Prompt de refinado");
+      prompt = [id("prompt"), 0];
+    } else if(!faceName && scene?.prompt) prompt = `${scene.prompt}, ${el.prompt}`;
+    add("cond", "MiniMaxH3ReferenceToVideo", {
+      clip: [H.CLIP, 0], vae: [H.VAE_V, 0], audio_vae: [H.VAE_A, 0], prompt,
+      width: [id("crop"), 4], height: [id("crop"), 5], length: [id("crop"), 6], ref_image_size: "match",
+      ...(refImage ? { "ref_images.ref_image_0": refImage } : {}),
+    }, "Condicionamiento H3");
+    add("inject", "H3InjectVideoLatent", { av_latent: [id("cond"), 1], images: [id("crop"), 0], vae: [H.VAE_V, 0] }, "Recorte → latente");
+    add("denoise", "H3PerFrameDenoise", {
+      model, av_latent: [id("inject"), 0], transform: [id("crop"), 1],
+      denoise_multiplier_small_face: 1.0, denoise_multiplier_large_face: 1.0, scale_mode: "absolute_px",
+      face_px_small: 30.0, face_px_large: 120.0, gamma: 1.0, smooth_frames: 9,
+    }, "Denoise por fotograma");
+    add("sigmas", "BasicScheduler", { model: [id("denoise"), 2], scheduler: "simple", steps: fr.steps, denoise: fr.denoise }, "Sigmas");
+    add("guider", "BasicGuider", { model: [id("denoise"), 2], conditioning: [id("cond"), 0] }, "Guider");
+    add("noise", "RandomNoise", { noise_seed: job.seed + 1 + n }, "Ruido");
+    add("sampler", "SamplerCustomAdvanced", {
+      noise: [id("noise"), 0], guider: [id("guider"), 0], sampler: h3RefineSampler(g), sigmas: [id("sigmas"), 0], latent_image: [id("denoise"), 0],
+    }, "Refinar");
+    add("decode", "VAEDecode", { samples: [id("sampler"), 0], vae: [H.VAE_V, 0] }, "Decode");
+    add("stitch", "H3FaceStitch", {
+      base_images: ref, refined_crops: [id("decode"), 0], transform: [id("crop"), 1], paste_region: "face_ellipse",
+      mask_dilation: 6, feather: fr.feather, colour_match: 0.5, blend: 1.0, undetected_frames: "fade_out", feather_scales_with_crop: false,
+    }, "Pegar en el vídeo");
+    ref = [id("stitch"), 0];
+  });
+  return ref;
+}
+
 function saveNode(prefix, videoRef, title){
   return { class_type: "SaveVideo", inputs: { filename_prefix: prefix, format: "auto", "format.codec": "auto", codec: "auto", video: videoRef }, _meta: { title } };
 }
@@ -1625,7 +1873,7 @@ function appendVideoConcat(g, d, job, ctx){
       }
       const p1Model = d.p1;
       const p2Model = d.p2;
-      const sysFor = (m) => (m === "ltx" ? contSpLtx : contSpH3);
+      const sysFor = (m) => job.vcSp?.[sec.index]?.[m] || (m === "ltx" ? contSpLtx : contSpH3);
       g[`${p}_llm_p1`] = {
         class_type: "OllamaGenerateV2",
         inputs: {
@@ -2168,6 +2416,34 @@ function appendVideoConcat(g, d, job, ctx){
   };
 }
 
+// Modelos, atención dispersa y sampler de H3 (pase completo y refinado bajo demanda).
+function applyH3(g, H, job){
+  const smp = job.sampling.h3[roleOf(job.dir, "h3")];
+  const rawSp = smp.sparse;
+  const vsaInvalid = rawSp.mode === "vsa" && fastH3TrainedKeep(job.models.h3.unet) == null;
+  const sp = vsaInvalid ? { ...rawSp, mode: "h3sparse" } : rawSp;
+  if(vsaInvalid) log("⚠️ El UNet H3 seleccionado no es FastH3: VSA cambiado automáticamente a H3 Sparse Advanced.", "l-warn");
+  const loraMode = job.models.h3.loraMode || "smart";
+  const quantizedLayers = loraMode === "smart"
+    ? ((sp.mode === "h3sparse" || memOptApplies(sp)) ? "merge" : "auto")
+    : loraMode;
+  applyModels(g, H, job.models.h3, "h3", { attnBackend: smp.attnBackend, quantizedLayers });
+  applySparse(g, H, sp);
+  applySampling(g, H, "h3", smp);
+}
+// Preview animado (KJNodes): sin él ComfyUI manda un frame estático. H3 usa el
+// TAE 2D de kijai con "TAESD"/"Auto"; LTX siempre L2RGB.
+// No usar preview_method="taesd": crashea con taeh3.
+function applyPreview(g, m, model, job){
+  if(getPreviewMethod() === "none") return;
+  const guider = g[m.GUIDER].inputs, id = `preview_${model}`, light = job.previewProfile !== "full";
+  g[id] = { class_type: "ModelPreviewOverrideKJ", inputs: {
+    model: guider.model, max_resolution: light ? 512 : 768, jpeg_quality: 80, suppress_default_preview: true,
+    preview_frames: light ? 16 : 32, preview_fps: 6, tiny_vae: model === "h3" ? h3PreviewTinyVae() : "none",
+  }, _meta: { title: `Preview animado ${MODEL_LABEL[model]}` } };
+  guider.model = [id, 0];
+}
+
 function buildGraph(job){
   if(job.onDemand) return buildOnDemandGraph(job);
   const d = DIRS[job.dir];
@@ -2179,21 +2455,10 @@ function buildGraph(job){
 
   const ltxSmp = job.sampling.ltx[roleOf(job.dir, "ltx")];
   const h3Smp = job.sampling.h3[roleOf(job.dir, "h3")];
-  const rawSp = h3Smp.sparse;
-  const vsaInvalid = rawSp.mode === "vsa" && fastH3TrainedKeep(job.models.h3.unet) == null;
-  const h3Sp = vsaInvalid ? { ...rawSp, mode: "h3sparse" } : rawSp;
-  if(vsaInvalid && typeof log === "function"){
-    log("⚠️ El UNet H3 seleccionado no es FastH3: VSA cambiado automáticamente a H3 Sparse Advanced.", "l-warn");
-  }
-  const h3LoraMode = job.models.h3.loraMode || "smart";
-  const quantizedLayers = h3LoraMode === "smart"
-    ? ((h3Sp.mode === "h3sparse" || memOptApplies(h3Sp)) ? "merge" : "auto")
-    : h3LoraMode;
 
   applyModels(g, L, job.models.ltx, "ltx", { attnBackend: ltxSmp.attnBackend });
-  applyModels(g, H, job.models.h3, "h3", { attnBackend: h3Smp.attnBackend, quantizedLayers });
-  applySparse(g, H, h3Sp);
-  for(const model of ["ltx", "h3"]) applySampling(g, d[model], model, job.sampling[model][roleOf(job.dir, model)]);
+  applySampling(g, L, "ltx", ltxSmp);
+  applyH3(g, H, job);
   // Con CFG 1.0 (destilado), BasicGuider + desvío de negative en LTXVConditioning evitan ejecutar Gemma-4 en el prompt negativo.
   const vCfg = ltxSmp.videoCfg ?? 1.0, aCfg = ltxSmp.audioCfg ?? 1.0;
   const condId = L.POS === "7" ? "9" : "29";
@@ -2218,21 +2483,7 @@ function buildGraph(job){
       g[h3DecId] = { class_type: "VAEDecodeTiled", inputs: { samples: g[h3DecId].inputs.samples, vae: g[h3DecId].inputs.vae, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 }, _meta: { title: "Decode H3 por tiles" } };
     }
   }
-  // Preview animado (KJNodes) en ambos pases: sin él ComfyUI manda un frame
-  // estático. H3 usa el TAE 2D de kijai con "TAESD"/"Auto"; LTX siempre L2RGB.
-  // No usar preview_method="taesd": crashea con taeh3.
-  if(getPreviewMethod() !== "none"){
-    const taeH3 = h3PreviewTinyVae();
-    const lightPrev = job.previewProfile !== "full";
-    for(const model of [p1, ...(pass1Only ? [] : [p2])]){
-      const guider = g[d[model].GUIDER].inputs, id = `preview_${model}`;
-      g[id] = { class_type: "ModelPreviewOverrideKJ", inputs: {
-        model: guider.model, max_resolution: lightPrev ? 512 : 768, jpeg_quality: 80, suppress_default_preview: true,
-        preview_frames: lightPrev ? 16 : 32, preview_fps: 6, tiny_vae: model === "h3" ? taeH3 : "none",
-      }, _meta: { title: `Preview animado ${MODEL_LABEL[model]}` } };
-      guider.model = [id, 0];
-    }
-  }
+  for(const model of [p1, ...(pass1Only ? [] : [p2])]) applyPreview(g, d[model], model, job);
 
   g[NC.FRAMES].inputs.value = job.frames;
   if(job.dir === "ltx_h3"){
@@ -2290,10 +2541,35 @@ function buildGraph(job){
       vae: [L.VAE_V, 0], image: ["img_ltx_pre", 0], latent: g[sinkId].inputs[sinkField], strength: job.i2vStrength, bypass: false,
     }, _meta: { title: "LTXV Img → Video (inplace)" } };
     g[sinkId].inputs[sinkField] = ["img_ltx_inplace", 0];
-    if(job.promptMode !== "manual" && job.i2vToLlm){
+    const llmImage = job.promptMode !== "manual" && job.i2vToLlm;
+    // Último fotograma: last_frame en H3; en LTX, anclado en el último frame del latente.
+    if(job.endImageName){
+      g.img_end_load = { class_type: "LoadImage", inputs: { image: job.endImageName }, _meta: { title: "Último fotograma" } };
+      g.img_end_h3_scale = { class_type: "ImageScale", inputs: { ...g.img_h3_scale.inputs, image: ["img_end_load", 0] }, _meta: { title: "Último fotograma → resolución H3" } };
+      g[H.COND].inputs.last_frame = ["img_end_h3_scale", 0];
+      g.img_end_ltx_scale = { class_type: "ImageScale", inputs: { ...g.img_ltx_scale.inputs, image: ["img_end_load", 0] }, _meta: { title: "Último fotograma → resolución LTX" } };
+      g.img_end_ltx_pre = { class_type: "LTXVPreprocess", inputs: { image: ["img_end_ltx_scale", 0], img_compression: 33 }, _meta: { title: "LTXV Preprocess (último fotograma)" } };
+      const { vae, image, latent } = g.img_ltx_inplace.inputs;
+      g.img_ltx_inplace = { class_type: "LTXVImgToVideoInplaceKJ", inputs: {
+        vae, latent, num_images: "2",
+        "num_images.image_1": image, "num_images.index_1": 0, "num_images.strength_1": job.i2vStrength,
+        "num_images.image_2": ["img_end_ltx_pre", 0], "num_images.index_2": -1, "num_images.strength_2": job.i2vStrength,
+      }, _meta: { title: "LTX Img → Video (inicio + fin)" } };
+      if(job.promptMode !== "manual"){
+        g[NC.LLM_LTX].inputs.system += endFrameSystemNote("ltx", job.frames, llmImage);
+        g[NC.LLM_H3].inputs.system += endFrameSystemNote("h3", job.frames, llmImage);
+      }
+    }
+    if(llmImage){
       g.img_llm = { class_type: "ImageScale", inputs: { image: ["img_load", 0], upscale_method: "lanczos", width: W, height: Hh, crop: "center" }, _meta: { title: "Imagen para el LLM" } };
-      g[NC.LLM_LTX].inputs.images = ["img_llm", 0];
-      g[NC.LLM_H3].inputs.images = ["img_llm", 0];
+      let llmRef = ["img_llm", 0];
+      if(job.endImageName){
+        g.img_end_llm = { class_type: "ImageScale", inputs: { ...g.img_llm.inputs, image: ["img_end_load", 0] }, _meta: { title: "Último fotograma para el LLM" } };
+        g.img_llm_pair = { class_type: "ImageBatch", inputs: { image1: llmRef, image2: ["img_end_llm", 0] }, _meta: { title: "Primer y último fotograma para el LLM" } };
+        llmRef = ["img_llm_pair", 0];
+      }
+      g[NC.LLM_LTX].inputs.images = llmRef;
+      g[NC.LLM_H3].inputs.images = llmRef;
     }
   }
 
@@ -2327,8 +2603,13 @@ function buildGraph(job){
       g[N.FIRST_SAVE] = saveNode(`${prefix}_p1`, ["p1_create", 0], "Guardar pase 1");
       outputs.push(N.FIRST_SAVE);
     }
-    const rawVid = vcOut ? vcOut.videoRef : [d.DEC_V, 0];
+    let rawVid = vcOut ? vcOut.videoRef : [d.DEC_V, 0];
     const rawAud = vcOut ? vcOut.audioRef : audioOut;
+    if(job.faceRefine.enabled){
+      // Con varias secciones no hay un prompt único: se usa solo el del elemento.
+      const scene = vcOut ? null : { prompt: g[H.COND].inputs.prompt, image: g.img_load ? ["img_load", 0] : null };
+      rawVid = appendElementRefine(g, H, rawVid, job, scene);
+    }
     g[d.CREATE].inputs.images = appendPost(g, rawVid, job.rife, job.rtx, "post", job.postfx, job.seed);
     if(rawAud) g[d.CREATE].inputs.audio = rawAud;
     g[d.CREATE].inputs.fps = job.rife.enabled ? FPS * job.rife.multiplier : FPS;
@@ -2345,14 +2626,23 @@ function buildGraph(job){
   return g;
 }
 
-// Post-proceso de un clip ya generado (botones ⚡ / 🔍 del reproductor).
+// Post-proceso de un clip ya generado (botones ✨ / ⚡ / 🔍 del reproductor).
+const ON_DEMAND_LABEL = { interp: () => "interpolación", rtx: (job) => job.rtx.engine === "relayvsr" ? "RelayVSR" : "RTX VSR", face: (job) => `refinado (${refineLabel(job.faceRefine)})` };
+const onDemandLabel = (job) => ON_DEMAND_LABEL[job.onDemand](job);
 function buildOnDemandGraph(job){
   const src = job.sourceMedia;
-  const g = {
+  const g = job.onDemand === "face" ? JSON.parse(JSON.stringify(DIRS[job.dir].graph)) : {};
+  Object.assign(g, {
     od_load: { class_type: "LoadVideo", inputs: { file: (src.subfolder ? src.subfolder + "/" : "") + src.filename + " [output]" }, _meta: { title: "Clip de origen" } },
     od_comp: { class_type: "GetVideoComponents", inputs: { video: ["od_load", 0] }, _meta: { title: "Componentes" } },
-  };
-  const images = appendPost(g, ["od_comp", 0], job.onDemand === "interp" ? job.rife : null, job.onDemand === "rtx" ? job.rtx : null, "od");
+  });
+  let images = ["od_comp", 0];
+  if(job.onDemand === "face"){
+    const H = DIRS[job.dir].h3;
+    applyH3(g, H, job);
+    applyPreview(g, H, "h3", job);
+    images = appendElementRefine(g, H, images, job, null);
+  } else images = appendPost(g, images, job.onDemand === "interp" ? job.rife : null, job.onDemand === "rtx" ? job.rtx : null, "od");
   let fps = ["od_comp", 2];
   if(job.onDemand === "interp"){
     // fps de origen × multiplicador (un clip ya interpolado no es de 24 fps).
@@ -2361,8 +2651,9 @@ function buildOnDemandGraph(job){
   }
   g.od_create = { class_type: "CreateVideo", inputs: { images, audio: ["od_comp", 1], fps }, _meta: { title: "Crear vídeo" } };
   const base = src.filename.replace(/_\d+_?\.[^.]+$/, "").replace(/\.[^.]+$/, "");
-  const suffix = job.onDemand === "interp" ? `_interp${job.rife.multiplier}x` : (job.rtx.engine === "relayvsr" ? `_relayvsr${job.rtx.scale}x` : (/^(DENOISE|DEBLUR)_/.test(job.rtx.quality) ? `_${job.rtx.quality.toLowerCase()}` : `_rtx${job.rtx.scale}x`));
+  const suffix = job.onDemand === "face" ? "_refined" : job.onDemand === "interp" ? `_interp${job.rife.multiplier}x` : (job.rtx.engine === "relayvsr" ? `_relayvsr${job.rtx.scale}x` : (/^(DENOISE|DEBLUR)_/.test(job.rtx.quality) ? `_${job.rtx.quality.toLowerCase()}` : `_rtx${job.rtx.scale}x`));
   g[N.FINAL_SAVE] = saveNode(`${src.subfolder || "video"}/${base}${suffix}`, ["od_create", 0], "Guardar clip post-procesado");
+  pruneGraph(g, [N.FINAL_SAVE]);
   return g;
 }
 
@@ -2450,10 +2741,22 @@ async function applyWorkflow(wf){
   if(own) applyUiState(own._meta.ltxh3_state);
   else { applyUiState(s); log("ℹ️ Vídeo sin estado LTXH3: restaurados modelos, LoRAs, sigmas, resolución, frames, seed e idea.", "l-info"); }
   const image = wf.img_load?.inputs?.image
-    || Object.entries(wf).find(([id, n]) => id !== "vc_final_end_img" && n?.class_type === "LoadImage")?.[1]?.inputs?.image;
+    || Object.entries(wf).find(([id, n]) => !/^(vc_final_end_img|fr\d_ref)$/.test(id) && n?.class_type === "LoadImage")?.[1]?.inputs?.image;
   if(typeof image === "string" && image){
     const parts = image.replace(/\\/g, "/").split("/");
     await loadMediaAsInput({ filename: parts.pop(), subfolder: parts.join("/"), type: "input" }, { restored: true });
+  }
+  const lastImage = wf.img_end_load?.inputs?.image;
+  if(typeof lastImage === "string" && lastImage){
+    const parts = lastImage.replace(/\\/g, "/").split("/");
+    await loadEndImageFromComfy({ filename: parts.pop(), subfolder: parts.join("/"), type: "input" });
+  } else clearEndImage();
+  for(const slot of [1, 2]){
+    const face = wf[`fr${slot}_ref`]?.inputs?.image;
+    if(typeof face === "string" && face){
+      const parts = face.replace(/\\/g, "/").split("/");
+      await loadRefFaceFromComfy(slot, { filename: parts.pop(), subfolder: parts.join("/"), type: "input" });
+    } else clearRefFace(slot);
   }
   const vcEndImage = wf.vc_final_end_img?.inputs?.image;
   if(typeof vcEndImage === "string" && vcEndImage){
@@ -2561,6 +2864,7 @@ function renderAll(){
   $("previewProfile").value = state.previewProfile || "light";
   $("autoTune").checked = state.autoTune !== false;
   $("filenamePrefix").value = state.prefix;
+  renderFaceRefine();
   renderPost();
   if(typeof setVideoConcatUI === "function") setVideoConcatUI(state.videoConcat);
   renderDirection();
@@ -2584,10 +2888,17 @@ function snapshotJob(){
     ...s,
     spLtx: spText("ltx", s.sp.ltx),
     spH3: spText("h3", s.sp.h3),
+    // Textos de los estilos propios de cada sección (null = los de la sección 1).
+    vcSp: normalizeVcState(s.videoConcat).sections.map(sec => ({
+      ltx: spAll("ltx")[sec.sp.ltx]?.prompt || null,
+      h3: spAll("h3")[sec.sp.h3]?.prompt || null,
+    })),
     upscaler: s.upscaler[s.dir],
     evolve: s.evolveAuto ? evolveParams() : null,
     inputImage,
+    endImage: inputImage && !s.videoConcat?.enabled ? endImage : null,
     vcFinalEndImage,
+    refFaces: s.faceRefine.enabled && !s.pass1Only ? refFaces.slice() : [],
     i2vStrength: s.i2v.strength,
     i2vToLlm: s.i2v.llmImage,
     batchSize: s.batch,
@@ -2595,8 +2906,8 @@ function snapshotJob(){
   };
 }
 function validateJob(job){
-  if(job.onDemand) return true;
-  const activeModels = job.pass1Only ? [DIRS[job.dir].p1] : ["ltx", "h3"];
+  if(job.onDemand && job.onDemand !== "face") return true;
+  const activeModels = job.onDemand ? ["h3"] : job.pass1Only ? [DIRS[job.dir].p1] : ["ltx", "h3"];
   for(const m of activeModels){
     const mm = job.models[m];
     const checks = [
@@ -2617,6 +2928,8 @@ function validateJob(job){
       return false;
     }
   }
+  if(job.onDemand) return true;
+  if(job.pass1Only && job.faceRefine.enabled) log("ℹ️ \"Solo pase 1\" no aplica el refinado de elementos; puedes lanzarlo después con ✨ Refinar sobre el clip.", "l-info");
   if(job.audio.mode === "lock" && !job.audio.guide){ log("⚠️ El bloqueo de audio necesita una pista guía.", "l-err"); return false; }
   if(job.audio.mode === "final" && !job.audio.guide && !job.audio.music){ log("⚠️ Carga una pista de audio o desactiva el audio externo.", "l-err"); return false; }
   if(job.audio.mode !== "none" && [job.audio.guide, job.audio.music].some(t => t && t.end && t.end <= (t.start || 0))){ log("⚠️ En el audio, el fin debe ser mayor que el inicio.", "l-err"); return false; }
@@ -2644,6 +2957,10 @@ function validateJob(job){
   if(job.inputImage && job.promptMode === "manual" && !job.promptH3.includes("<Picture 1>")){
     log("⚠️ Hay imagen de inicio pero el prompt de H3 no menciona <Picture 1>: H3 la ignorará. Empieza con \"For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\"", "l-warn");
   }
+  if(job.endImage && job.promptMode === "manual" && (!job.pass1Only || DIRS[job.dir].p1 === "h3") && !/Picture 2/.test(job.promptH3)){
+    log(`⚠️ Hay último fotograma pero el prompt de H3 no menciona <Picture 2>. Empieza con "${h3EndFrameLine(job.frames)}"`, "l-warn");
+  }
+  if(job.videoConcat?.enabled && endImage && job.inputImage) log("ℹ️ Con Video Concatenation se usa su propia imagen final; el último fotograma del panel de inicio se ignora.", "l-info");
   if(job.promptMode === "ollama"){
     if(!job.idea.trim()){ log("⚠️ Escribe la idea en el panel Prompt.", "l-err"); return false; }
     if(!job.llm.model){ log("⚠️ Elige un modelo LLM (o pasa a prompts manuales).", "l-err"); return false; }
@@ -2672,7 +2989,7 @@ function updateQueueUI(){
   jobQueue.forEach((job, idx) => {
     const row = document.createElement("div");
     row.className = "queue-item-row";
-    const desc = job.onDemand ? `${job.onDemand} · ${job.sourceMedia.filename}` : `${job.dir === "ltx_h3" ? "LTX→H3" : "H3→LTX"} · ${(job.idea || job.promptLtx || "").slice(0, 30)}`;
+    const desc = job.onDemand ? `${onDemandLabel(job)} · ${job.sourceMedia.filename}` : `${job.dir === "ltx_h3" ? "LTX→H3" : "H3→LTX"} · ${(job.idea || job.promptLtx || "").slice(0, 30)}`;
     row.innerHTML = `<div class="queue-item-left" title="${escapeHtml(desc)}"><span class="queue-item-id">#${job.id}</span><span class="queue-item-desc">${escapeHtml(desc)} · ${job.batchSize || 1} var</span></div><span class="queue-item-del" title="Quitar de la cola">×</span>`;
     row.querySelector(".queue-item-del").addEventListener("click", () => { jobQueue.splice(idx, 1); updateQueueUI(); log(`🗑️ Job #${job.id} quitado de la cola.`, "l-ok"); });
     list.appendChild(row);
@@ -2699,6 +3016,17 @@ async function startJob(job){
     if(job.inputImage){
       uploadInProgress = true;
       try { job.image = (await uploadInputImage(job.inputImage)).name; }
+      finally { uploadInProgress = false; }
+    }
+    if(job.endImage){
+      uploadInProgress = true;
+      try { job.endImageName = (await uploadInputImage(job.endImage)).name; }
+      finally { uploadInProgress = false; }
+    }
+    if(job.refFaces?.some(Boolean)){
+      uploadInProgress = true;
+      const passes = refinePasses(job.faceRefine);
+      try { job.refFaceNames = await Promise.all(job.refFaces.map(async (f, i) => f && passes[i]?.el === "face" ? (await uploadInputImage(f)).name : null)); }
       finally { uploadInProgress = false; }
     }
     if(job.videoConcat?.enabled && job.vcFinalEndImage){
@@ -2732,6 +3060,30 @@ function finishCurrentJob(){
     updateQueueUI();
   }
 }
+async function submitGraph(graph, seed, varIndex){
+  uploadInProgress = true;
+  const r = await fetch(server() + "/prompt", {
+    method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(60000),
+    body: JSON.stringify({ prompt: graph, client_id: CLIENT_ID, extra_data: { extra_pnginfo: { workflow: graph }, preview_method: getPreviewMethod() === "none" ? "none" : "latent2rgb" } }),
+  }).finally(() => { uploadInProgress = false; });
+  if(!r.ok){ const t = await r.text().catch(() => ""); throw new Error("HTTP " + r.status + " " + t.slice(0, 400)); }
+  const data = await r.json();
+  if(data.error) throw new Error(JSON.stringify(data.error));
+  pendingSeeds[data.prompt_id] = seed;
+  promptVariantMap[data.prompt_id] = varIndex;
+  currentPromptId = data.prompt_id;
+  startTimer(data.prompt_id, 1);
+  h3LastSubmitted = { promptId: data.prompt_id, graph, seed, varIndex };
+  pollFallback(data.prompt_id);
+  return data.prompt_id;
+}
+CONFIG.retryFailedPrompt = function(pid, error){
+  const retry = h3RetryWithoutUndetected(pid, error, submitGraph);
+  return retry && retry.then(newPid => {
+    if(runTimes[pid]) runTimes[newPid] = { ...runTimes[pid], retried: true };
+    delete runTimes[pid]; delete promptVariantMap[pid];
+  });
+};
 async function runSingleGeneration(index){
   if(!activeJob) return;
   const job = activeJob;
@@ -2747,21 +3099,9 @@ async function runSingleGeneration(index){
     const graph = buildGraph({ ...variant, seed });
     variantCounter++;
     const varIndex = variantCounter;
-    log(job.onDemand ? `Encolando ${job.onDemand === "interp" ? "interpolación" : (job.rtx.engine === "relayvsr" ? "RelayVSR" : "RTX VSR")} de ${job.sourceMedia.filename}...`
+    log(job.onDemand ? `Encolando ${onDemandLabel(job)} de ${job.sourceMedia.filename}...`
       : `Var ${varIndex} · ${job.dir === "ltx_h3" ? "LTX→H3" : "H3→LTX"} · seed ${seed} · ${job.width}×${job.height} · ${job.frames}f${job.pass1Only ? " · solo pase 1" : ""}...`);
-    uploadInProgress = true;
-    const r = await fetch(server() + "/prompt", {
-      method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(60000),
-      body: JSON.stringify({ prompt: graph, client_id: CLIENT_ID, extra_data: { extra_pnginfo: { workflow: graph }, preview_method: getPreviewMethod() === "none" ? "none" : "latent2rgb" } }),
-    }).finally(() => { uploadInProgress = false; });
-    if(!r.ok){ const t = await r.text().catch(() => ""); throw new Error("HTTP " + r.status + " " + t.slice(0, 400)); }
-    const data = await r.json();
-    if(data.error) throw new Error(JSON.stringify(data.error));
-    pendingSeeds[data.prompt_id] = seed;
-    promptVariantMap[data.prompt_id] = varIndex;
-    currentPromptId = data.prompt_id;
-    startTimer(data.prompt_id, 1);
-    pollFallback(data.prompt_id);
+    await submitGraph(graph, seed, varIndex);
   } catch(err){
     const timeout = err && (err.name === "TimeoutError" || err.name === "AbortError");
     log(`❌ No se pudo encolar${timeout ? " (timeout del backend)" : ""}: ${err.message || err}`, "l-err");
@@ -2817,11 +3157,17 @@ $("btnUseAsPrompt").addEventListener("click", saveState);
 function enqueueOnDemand(kind){
   const media = currentMedia[1];
   if(!media){ log("⚠️ No hay vídeo en el reproductor.", "l-warn"); return; }
+  if(kind === "face"){
+    enqueueJob({ ...snapshotJob(), onDemand: kind, sourceMedia: { ...media }, batchSize: 1, evolve: null, inputImage: null, endImage: null,
+      vcFinalEndImage: null, faceRefine: { ...state.faceRefine, enabled: true }, refFaces: refFaces.slice() });
+    return;
+  }
   enqueueJob({
     id: ++jobCounter, onDemand: kind, sourceMedia: { ...media }, batchSize: 1, seedMode: "fixed", seed: 0,
     rife: { ...state.rife, enabled: true }, rtx: { ...state.rtx, enabled: true },
   });
 }
+$("btnFaceRefine1").addEventListener("click", () => enqueueOnDemand("face"));
 $("btnInterpolate1").addEventListener("click", () => enqueueOnDemand("interp"));
 $("btnRtxUpscale1").addEventListener("click", () => enqueueOnDemand("rtx"));
 
@@ -2950,7 +3296,7 @@ function parseVcPipePrompts(raw){
 
 function normalizeVcSectionItem(item){
   if(!item || typeof item !== "object"){
-    return { prompt: "", promptLtx: "", promptH3: "", duration: "", enhanceMode: "text", refineText: "" };
+    return { prompt: "", promptLtx: "", promptH3: "", duration: "", enhanceMode: "text", refineText: "", sp: { ltx: "", h3: "" } };
   }
   return {
     prompt: typeof item.prompt === "string" ? item.prompt : "",
@@ -2959,6 +3305,8 @@ function normalizeVcSectionItem(item){
     duration: item.duration != null ? String(item.duration) : "",
     enhanceMode: item.enhanceMode === "vision" ? "vision" : "text",
     refineText: typeof item.refineText === "string" ? item.refineText : "",
+    // Estilo de system prompt propio por modelo; "" = el de la sección 1.
+    sp: { ltx: item.sp?.ltx || "", h3: item.sp?.h3 || "" },
   };
 }
 
@@ -3199,6 +3547,26 @@ function renderVcSectionCards(){
         saveState();
       });
       card.appendChild(ta);
+
+      // System prompt de esta sección (sin los de texto a vídeo: una continuación siempre parte de una imagen).
+      const spRow = document.createElement("div");
+      spRow.className = "vc-sec-sp";
+      for(const m of ["ltx", "h3"]){
+        const sel = document.createElement("select");
+        sel.className = "vc-sec-sp-select";
+        sel.dataset.model = m;
+        sel.title = `System prompt de ${MODEL_LABEL[m]} para la Sección ${secNum}`;
+        sel.add(new Option(`${MODEL_LABEL[m]}: igual que Sec 1`, ""));
+        for(const [k, v] of Object.entries(spAll(m))) if(k !== "graph") sel.add(new Option(`${MODEL_LABEL[m]}: ${v.name}`, k));
+        sel.value = spAll(m)[item.sp[m]] ? item.sp[m] : "";
+        sel.addEventListener("change", () => {
+          const sec = state.videoConcat.sections[idx];
+          sec.sp = { ...sec.sp, [m]: sel.value };
+          saveState();
+        });
+        spRow.appendChild(sel);
+      }
+      card.appendChild(spRow);
     } else {
       const lblLtx = document.createElement("div");
       lblLtx.className = "vc-sub-label";
@@ -3812,9 +4180,17 @@ CONFIG.renderVariantMedia = (card, url) => `<video src="${escapeHtml(url)}" cros
 CONFIG.onSeedUpdate = function(seed){
   if(totalBatchSize <= 1){ state.seed = seed; $("seedVal").value = seed; saveState(); }
 };
+// Tiempos por variante. El history de ComfyUI solo trae inicio y fin del prompt, así que
+// el del pase 1 se mide aquí: del primer nodo ejecutado (sin contar la cola) al guardado.
+const runTimes = {};   // prompt_id -> { start, p1 }
+const elapsedRun = pid => {
+  const start = runTimes[pid]?.start ?? timers[pid]?.start;
+  return start ? fmtMs(Date.now() - start) : "";
+};
 // Etapa del pipeline según el nodo en ejecución (resalta la cadena superior).
 CONFIG.onNodeExecuting = function(data){
   const node = data && data.node;
+  if(node && data.prompt_id in pendingSeeds && !runTimes[data.prompt_id]) runTimes[data.prompt_id] = { start: Date.now(), p1: "" };
   if(!node){ setChainStage(null); return; }
   if(!activeJob || activeJob.onDemand) return;
   const d = DIRS[activeJob.dir];
@@ -3822,7 +4198,7 @@ CONFIG.onNodeExecuting = function(data){
     : node === d[d.p1].SAMPLER ? "p1"
     : node === d.UPS_LOADER || node === d.UPS ? "bridge"
     : node === d[d.p2].SAMPLER ? "p2"
-    : (node === N.FINAL_SAVE || node.startsWith("post_")) ? "out" : null;
+    : (node === N.FINAL_SAVE || /^(post|fr\d?)_/.test(node)) ? "out" : null;
   if(!stage && /^vc_s\d+_/.test(node)){
     if(/_(llm_|idea)/.test(node)) stage = "llm";
     else if(new RegExp(`_${d.p1}_(sampler|dec_)`).test(node)) stage = "p1";
@@ -3841,15 +4217,20 @@ CONFIG.onNodeExecuted = function(data){
   if(text && data.node === NC.PREV_H3){ $("promptH3").value = text; state.promptH3 = text; saveState(); log("📝 Prompt MiniMax H3 generado.", "l-ok"); }
   if(data.node === N.FIRST_SAVE || data.node === N.FINAL_SAVE){
     const media = CONFIG.findMedia(data.output);
-    if(media) showResult(media, data.prompt_id, data.node === N.FIRST_SAVE ? "pase 1" : "final");
+    if(!media) return;
+    const isP1 = data.node === N.FIRST_SAVE, t = elapsedRun(data.prompt_id);
+    if(isP1 && runTimes[data.prompt_id]) runTimes[data.prompt_id].p1 = t;
+    showResult(media, data.prompt_id, isP1 ? "pase 1" : "final", t);
   }
 };
 CONFIG.displayResult = async function(entry, realSeed, tTotal, promptId, timings){
   const out1 = entry.outputs[N.FIRST_SAVE], out2 = entry.outputs[N.FINAL_SAVE];
   const m1 = out1 ? CONFIG.findMedia(out1) : null, m2 = out2 ? CONFIG.findMedia(out2) : null;
   if(!m1 && !m2) return { foundOutput: false };
-  if(m1) showResult(m1, promptId, "pase 1", timings?.t1 || tTotal);
+  if(runTimes[promptId]?.retried) tTotal = elapsedRun(promptId) || tTotal;  // incluye el intento fallido
+  if(m1) showResult(m1, promptId, "pase 1", m2 ? (runTimes[promptId]?.p1 || timings?.t1) : tTotal);
   if(m2) showResult(m2, promptId, "final", tTotal);
+  delete runTimes[promptId];
   const el = $("time1");
   if(el){ el.textContent = `⏱ ${tTotal || "—"}`; el.classList.remove("live"); }
   delete promptVariantMap[promptId];
@@ -3879,10 +4260,10 @@ CONFIG.onClearPreview = function(){
   setChainStage(null);
   if(!currentMedia[1]) $("empty1").style.display = "";
 };
-CONFIG.onPromptError = function(pid){ delete promptVariantMap[pid]; };
+CONFIG.onPromptError = function(pid){ delete promptVariantMap[pid]; delete runTimes[pid]; };
 CONFIG.startNextVariant = async function(index){ if(activeJob) await runSingleGeneration(index); };
 CONFIG.onBatchComplete = function(){ finishCurrentJob(); };
-CONFIG.onStopCurrent = function(pid){ delete pendingSeeds[pid]; delete promptVariantMap[pid]; };
+CONFIG.onStopCurrent = function(pid){ delete pendingSeeds[pid]; delete promptVariantMap[pid]; delete runTimes[pid]; };
 CONFIG.onStopAll = function(){
   if(currentPromptId) handledPrompts.add(currentPromptId);
   currentPromptId = null;
@@ -3903,6 +4284,7 @@ CONFIG.variantMeta = function(seed, timeText, job){
   if(timeText) rows.push(["Tiempo", timeText]);
   if(job.image) rows.push(["I2V", job.image]);
   if(job.videoConcat?.enabled) rows.push(["Video Concat", `${job.videoConcat.sectionCount} secciones`]);
+  if(job.faceRefine.enabled && !job.pass1Only) rows.push(["Refinado", `${refineLabel(job.faceRefine)} · denoise ${job.faceRefine.denoise}`]);
   if(job.audio.mode !== "none") rows.push(["Audio", job.audio.mode === "lock" ? "bloqueo" : "pista final"]);
   const loras = [...job.models.ltx.loras, ...job.models.h3.loras].filter(l => l.on && l.lora).map(l => `${l.lora.split("/").pop()} (${l.strength})`);
   return { title: "Parámetros LTXH3", rows, loras };
@@ -3913,7 +4295,7 @@ function showResult(media, promptId, stage, timeText){
   const key = `${media.subfolder || ""}/${media.filename}`;
   const varIndex = promptVariantMap[promptId] ?? variantCounter;
   if(timeText) saveVideoTiming(media.filename, timeText);
-  if(displayedFiles.has(key)) return;
+  if(displayedFiles.has(key)){ if(timeText) updateVariantTime(media, timeText); return; }
   displayedFiles.add(key);
   const seed = pendingSeeds[promptId] ?? null;
   showVideo(media, { badge: activeJob?.onDemand ? stage : `Var ${varIndex} · ${stage}`, stage });
@@ -3931,7 +4313,7 @@ function showVideo(media, options = {}){
   currentMedia[1] = { filename: media.filename, subfolder: media.subfolder || "", type: media.type || "output" };
   $("badge1").textContent = options.badge || "";
   $("vidStage").textContent = options.stage || "final";
-  for(const id of ["btnDownload1", "btnSaveFrame1", "btnInterpolate1", "btnRtxUpscale1"]) $(id).style.display = "inline-flex";
+  for(const id of ["btnDownload1", "btnSaveFrame1", "btnFaceRefine1", "btnInterpolate1", "btnRtxUpscale1"]) $(id).style.display = "inline-flex";
   $("btnLoadMeta1").disabled = false;
   $("res1").textContent = "";
   v.addEventListener("loadedmetadata", () => {
@@ -3939,10 +4321,23 @@ function showVideo(media, options = {}){
   }, { once: true });
 }
 
+// La tarjeta se crea al guardarse el vídeo; al terminar el prompt se ajusta al tiempo exacto.
+function updateVariantTime(media, timeText){
+  const card = [...$("variantGrid").querySelectorAll(".variant-card")]
+    .find(c => c.dataset.filename === media.filename && c.dataset.subfolder === (media.subfolder || ""));
+  if(!card) return;
+  card.querySelector(".variant-time").textContent = `⏱ ${timeText}`;
+  if(card.dataset.meta){
+    const meta = JSON.parse(card.dataset.meta), row = meta.rows.find(r => r[0] === "Tiempo");
+    if(row) row[1] = timeText; else meta.rows.push(["Tiempo", timeText]);
+    card.dataset.meta = JSON.stringify(meta);
+  }
+}
 function addToVariantGallery(media, seed, timeText, varIndex, stage, job){
   const box = $("variantGalleryBox"), grid = $("variantGrid");
   box.style.display = "block";
   const card = buildVariantCard(grid, box, media, seed, timeText, varIndex, null, stage, CONFIG.variantMeta(seed, timeText, job));
+  card.querySelector(".variant-time").title = stage === "pase 1" ? "Tiempo hasta tener el pase 1" : "Tiempo total de generación";
   if(seed != null){
     const seedSpan = card.querySelector(".variant-seed-display");
     seedSpan.addEventListener("click", (e) => { e.stopPropagation(); copySeedToClipboard(seedSpan, seed); });

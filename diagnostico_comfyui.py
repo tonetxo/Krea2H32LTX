@@ -41,7 +41,7 @@ REQUIRED_PACKAGES = [
     {
         "name": "ComfyUI-KJNodes",
         "repo": "https://github.com/kijai/ComfyUI-KJNodes",
-        "nodes": ["GetImageSize", "ImageResizeKJv2", "ModelPreviewOverrideKJ"],
+        "nodes": ["GetImageSize", "ImageResizeKJv2", "ModelPreviewOverrideKJ", "LTXVImgToVideoInplaceKJ"],
         "critical": True,
         "workflows": ["MMH3X2", "MiniMaxH3", "LTXV", "LTXH3"],
     },
@@ -97,9 +97,9 @@ REQUIRED_PACKAGES = [
     {
         "name": "ComfyUI-H3-FaceRefine",
         "repo": "https://github.com/Carasibana/ComfyUI-H3-FaceRefine.git",
-        "nodes": ["H3FaceTrackCrop", "H3FaceStitch", "H3PerFrameDenoise"],
+        "nodes": ["H3FaceTrackCrop", "H3FaceStitch", "H3PerFrameDenoise", "H3InjectVideoLatent"],
         "critical": False,
-        "workflows": ["MiniMaxH3 (Refinado Facial)", "LTXV (Refinado de elementos)"],
+        "workflows": ["MiniMaxH3 (Refinado Facial)", "LTXV / LTXH3 (Refinado de elementos)"],
     },
     {
         "name": "ComfyUI-Sol-H3",
