@@ -1346,7 +1346,7 @@ const ELEMENT_REFINE_CONFIG = {
   face: {
     detector: "face_yolov8m.pt",
     cropFactor: 3.0,
-    prompt: "cinematic face, natural expression, ultra high detail, sharp focus, 8k"
+    prompt: "same person, same facial expression, natural skin texture, ultra high detail, sharp focus"
   },
   hands: {
     detector: "hand_yolov8s.pt",
@@ -4338,19 +4338,22 @@ async function applyWorkflow(workflow, opts={}){
   // Refinado facial (H3 FaceRefine)
   const faceCropNode = findByClass("H3FaceTrackCrop");
   const faceStitchNode = findByClass("H3FaceStitch");
-  const faceDenoiseNode = findByClass("H3PerFrameDenoise");
   if(faceCropNode || faceStitchNode){
-    const d = (faceDenoiseNode && faceDenoiseNode.inputs && typeof faceDenoiseNode.inputs.denoise_multiplier_large_face === "number")
-      ? faceDenoiseNode.inputs.denoise_multiplier_large_face
-      : 0.35;
+    // El denoise y los pasos del refinado van en su BasicScheduler, colgado de H3PerFrameDenoise.
+    const faceSched = Object.values(workflow).find(n => n?.class_type === "BasicScheduler" && workflow[n.inputs?.model?.[0]]?.class_type === "H3PerFrameDenoise");
+    const d = typeof faceSched?.inputs.denoise === "number" ? faceSched.inputs.denoise : 0.35;
+    const crops = Object.values(workflow).filter(n => n?.class_type === "H3FaceTrackCrop");
+    const detectors = new Set(crops.map(n => n.inputs?.detector));
+    const target = detectors.size > 1 ? "face_hands" : Object.keys(ELEMENT_REFINE_CONFIG).find(k => detectors.has(ELEMENT_REFINE_CONFIG[k].detector));
     const f = (faceStitchNode && faceStitchNode.inputs && typeof faceStitchNode.inputs.feather === "number")
       ? faceStitchNode.inputs.feather
       : 16;
-    const sel = (faceCropNode && faceCropNode.inputs && faceCropNode.inputs.select) || "largest_face";
+    const sel = crops.length > 1 && detectors.size === 1 ? "dual_faces"
+      : (faceCropNode?.inputs?.select_index === 1 ? "second_face" : (faceCropNode?.inputs?.select || "largest_face"));
     const cf = (faceCropNode && faceCropNode.inputs && typeof faceCropNode.inputs.crop_factor === "number")
       ? faceCropNode.inputs.crop_factor
       : null;
-    const fr = { enabled: true, denoise: d, feather: f, cropFactor: cf, select: sel };
+    const fr = { enabled: true, target, canvas: faceCropNode?.inputs?.canvas_width, steps: faceSched?.inputs.steps, denoise: d, feather: f, cropFactor: cf, select: sel };
     setFaceRefineUI(fr);
     saveFaceRefine(fr);
     setApplied(`refinado facial (denoise ${d.toFixed(2)}, feather ${f}px)`);
@@ -5877,7 +5880,7 @@ function buildGraph(job){
     g[N.FACE_PERFRAME_DENOISE] = {
       class_type: "H3PerFrameDenoise",
       inputs: {
-        model: [currentModelNode, 0],
+        model: h3RefineBranch(g, [currentModelNode, 0]),
         av_latent: [N.FACE_INJECT, 0],
         transform: [N.FACE_CROP, 1],
         denoise_multiplier_small_face: 1.0,
@@ -5924,7 +5927,7 @@ function buildGraph(job){
       inputs: {
         noise: [N.FACE_NOISE, 0],
         guider: [N.FACE_GUIDER, 0],
-        sampler: [N.SAMPLER_SELECT, 0],
+        sampler: h3RefineSampler(g),
         sigmas: [N.FACE_SCHEDULER, 0],
         latent_image: [N.FACE_PERFRAME_DENOISE, 0]
       },
@@ -6055,7 +6058,7 @@ function buildGraph(job){
       g[N.FACE_PERFRAME_DENOISE_2] = {
         class_type: "H3PerFrameDenoise",
         inputs: {
-          model: [currentModelNode, 0],
+          model: h3RefineBranch(g, [currentModelNode, 0]),
           av_latent: [N.FACE_INJECT_2, 0],
           transform: [N.FACE_CROP_2, 1],
           denoise_multiplier_small_face: 1.0,
@@ -6102,7 +6105,7 @@ function buildGraph(job){
         inputs: {
           noise: [N.FACE_NOISE_2, 0],
           guider: [N.FACE_GUIDER_2, 0],
-          sampler: [N.SAMPLER_SELECT, 0],
+          sampler: h3RefineSampler(g),
           sigmas: [N.FACE_SCHEDULER_2, 0],
           latent_image: [N.FACE_PERFRAME_DENOISE_2, 0]
         },
@@ -6838,7 +6841,7 @@ function buildGraph(job){
     g[N.FACE_PERFRAME_DENOISE] = {
       class_type: "H3PerFrameDenoise",
       inputs: {
-        model: [currentModelNode, 0],
+        model: h3RefineBranch(g, [currentModelNode, 0]),
         av_latent: [N.FACE_INJECT, 0],
         transform: [N.FACE_CROP, 1],
         denoise_multiplier_small_face: 1.0,
@@ -6885,7 +6888,7 @@ function buildGraph(job){
       inputs: {
         noise: [N.FACE_NOISE, 0],
         guider: [N.FACE_GUIDER, 0],
-        sampler: [N.SAMPLER_SELECT, 0],
+        sampler: h3RefineSampler(g),
         sigmas: [N.FACE_SCHEDULER, 0],
         latent_image: [N.FACE_PERFRAME_DENOISE, 0]
       },
@@ -7021,7 +7024,7 @@ function buildGraph(job){
       g[N.FACE_PERFRAME_DENOISE_2] = {
         class_type: "H3PerFrameDenoise",
         inputs: {
-          model: [currentModelNode, 0],
+          model: h3RefineBranch(g, [currentModelNode, 0]),
           av_latent: [N.FACE_INJECT_2, 0],
           transform: [N.FACE_CROP_2, 1],
           denoise_multiplier_small_face: 1.0,
@@ -7068,7 +7071,7 @@ function buildGraph(job){
         inputs: {
           noise: [N.FACE_NOISE_2, 0],
           guider: [N.FACE_GUIDER_2, 0],
-          sampler: [N.SAMPLER_SELECT, 0],
+          sampler: h3RefineSampler(g),
           sigmas: [N.FACE_SCHEDULER_2, 0],
           latent_image: [N.FACE_PERFRAME_DENOISE_2, 0]
         },
@@ -8186,7 +8189,7 @@ async function loadVideoHistory(){
                 ["Pasos", wf?.["124"]?.inputs?.steps || "—"],
                 ["Seed", wf?.["15"]?.inputs?.noise_seed ?? "—"]
               );
-              const loras = wf ? Object.values(wf).flatMap(loraEntriesOf).map(l => `${String(l.lora).split("/").pop()} (${l.strength})`) : [];
+              const loras = wf ? [...new Set(Object.values(wf).flatMap(loraEntriesOf).map(l => `${String(l.lora).split("/").pop()} (${l.strength})`))] : [];
               if(loras.length) rows.push(["LoRAs", loras.join(", ")]);
               card.dataset.meta = JSON.stringify({ title: "Metadata Vídeo", rows, loras });
               showVariantTooltip(card);
@@ -8272,6 +8275,51 @@ async function loadVideoHistory(){
 }
 
 // --- GENERACIÓN ---
+// start: inicio del primer intento cuando es un reenvío (el tiempo mostrado los incluye a ambos).
+async function submitGraph(graph, seedUsed, varIndex, start = Date.now()){
+  // Previene el disparo de la auto-recuperación mientras el POST está en vuelo.
+  jobH3UploadInProgress = true;
+  const r = await fetch(server()+"/prompt",{
+    method:"POST", headers:{"Content-Type":"application/json"},
+    // Timeout: sin él, una conexión colgada deja activeJob vivo para siempre
+    // y la cola entera atascada detrás ("pendientes" fantasma).
+    signal: AbortSignal.timeout(60000),
+    body:JSON.stringify({
+      prompt:graph,
+      client_id:CLIENT_ID,
+      extra_data: {
+        extra_pnginfo: {
+          workflow: graph,
+          prompt: graph
+        },
+        preview_method: (getPreviewMethod() === "none" ? "none" : "latent2rgb")
+      }
+    })
+  }).finally(() => { jobH3UploadInProgress = false; });
+  if(!r.ok){
+    const t = await r.text().catch(()=> "");
+    throw new Error("HTTP "+r.status+" "+t.slice(0,300));
+  }
+  const data = await r.json();
+  if(data.error) throw new Error(JSON.stringify(data.error));
+
+  pendingSeeds[data.prompt_id] = seedUsed;
+  promptVariantMap[data.prompt_id] = varIndex;
+  currentPromptId = data.prompt_id;
+  h3LastSubmitted = { promptId: data.prompt_id, graph, seed: seedUsed, varIndex, start };
+  createOrUpdatePlaceholderVariantCard(varIndex, seedUsed);
+  startTimer(data.prompt_id, 1, start);
+  pollFallback(data.prompt_id);
+  return data.prompt_id;
+}
+CONFIG.retryFailedPrompt = function(pid, error){
+  const retry = h3RetryWithoutUndetected(pid, error, submitGraph);
+  return retry && retry.then(newPid => {
+    // El 1er pase ya está en la galería con su tiempo: no volver a anunciarlo.
+    if(displayedSlots[pid]) displayedSlots[newPid] = displayedSlots[pid];
+    delete displayedSlots[pid]; delete promptVariantMap[pid];
+  });
+};
 async function runSingleGeneration(index) {
     if(!activeJob) return; // guard: stop/error puede dejar la cola vacía entre el setTimeout y la ejecución
     try {
@@ -8321,40 +8369,7 @@ async function runSingleGeneration(index) {
             : "";
           log(`Procesando Var ${varIndex} (seed ${seedUsed}) · ${specInfo}${vcInfo}...`);
         }
-        // Previene el disparo de la auto-recuperación mientras el POST está en vuelo.
-        jobH3UploadInProgress = true;
-        const r = await fetch(server()+"/prompt",{
-          method:"POST", headers:{"Content-Type":"application/json"},
-          // Timeout: sin él, una conexión colgada deja activeJob vivo para siempre
-          // y la cola entera atascada detrás ("pendientes" fantasma).
-          signal: AbortSignal.timeout(60000),
-          body:JSON.stringify({
-            prompt:graph,
-            client_id:CLIENT_ID,
-            extra_data: {
-              extra_pnginfo: {
-                workflow: graph,
-                prompt: graph
-              },
-              preview_method: (getPreviewMethod() === "none" ? "none" : "latent2rgb")
-            }
-          })
-        }).finally(() => { jobH3UploadInProgress = false; });
-        // Durante el POST el backend va vacío: suspender la auto-recuperación
-        // hasta que el prompt esté encolado (o el fetch muera por timeout).
-        if(!r.ok){
-            const t = await r.text().catch(()=> "");
-            throw new Error("HTTP "+r.status+" "+t.slice(0,300));
-        }
-        const data = await r.json();
-        if(data.error) throw new Error(JSON.stringify(data.error));
-
-        pendingSeeds[data.prompt_id] = seedUsed;
-        promptVariantMap[data.prompt_id] = varIndex;
-        currentPromptId = data.prompt_id;
-        createOrUpdatePlaceholderVariantCard(varIndex, seedUsed);
-        startTimer(data.prompt_id, 1);
-        pollFallback(data.prompt_id);
+        await submitGraph(graph, seedUsed, varIndex);
     } catch(err) {
         const isTimeout = (err && (err.name === "TimeoutError" || err.name === "AbortError"));
         log(`❌ No se pudo encolar${isTimeout ? " (timeout: el backend no respondió en 60s)" : ""}: ${err.message || err}`, "l-err");

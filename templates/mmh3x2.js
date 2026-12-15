@@ -505,7 +505,7 @@ const ELEMENT_REFINE_CONFIG = {
   face: {
     detector: "face_yolov8m.pt",
     cropFactor: 3.0,
-    prompt: "cinematic face, natural expression, ultra high detail, sharp focus, 8k"
+    prompt: "same person, same facial expression, natural skin texture, ultra high detail, sharp focus"
   },
   hands: {
     detector: "hand_yolov8s.pt",
@@ -1296,6 +1296,9 @@ function formatWorkflowToMeta(workflow, extra = {}){
 CONFIG.onNodeExecuted = function(data){
   if(!data) return;
   const nid = String(data.node);
+  // Reenvío sin refinado: los segmentos salen de la caché y ya están en su reproductor con su tiempo.
+  const savedSlot = { [N.SAVE_VID_1]: 1, [N.SAVE_VID_2]: 2 }[nid];
+  if(savedSlot && retriedPrompts.has(data.prompt_id) && CONFIG.findMedia(data.output)?.filename === currentMedia[savedSlot]?.filename) return;
   if(nid === "99_savetext_prompt2" && data.output){
     const promptSeg2Real = (Array.isArray(data.output.text) ? data.output.text[0] : data.output.text) || "";
     if(promptSeg2Real){
@@ -4524,7 +4527,7 @@ function buildGraph(j){
     g[N.FACE_PERFRAME_DENOISE] = {
       class_type: "H3PerFrameDenoise",
       inputs: {
-        model: [currentModelNode, 0],
+        model: h3RefineBranch(g, [currentModelNode, 0]),
         av_latent: [N.FACE_INJECT, 0],
         transform: [N.FACE_CROP, 1],
         denoise_multiplier_small_face: 1.0,
@@ -4566,11 +4569,10 @@ function buildGraph(j){
       _meta: { title: "Face Noise" }
     };
 
-    const frSamplerName = (j ? j.sampler : $("samplerName")?.value) || "res_multistep";
     g[N.FACE_SAMPLER_SELECT] = {
       class_type: "KSamplerSelect",
       inputs: {
-        sampler_name: frSamplerName
+        sampler_name: H3_REFINE_SAMPLER
       },
       _meta: { title: "Face Sampler Select" }
     };
@@ -4711,7 +4713,7 @@ function buildGraph(j){
       g[N.FACE_PERFRAME_DENOISE_2] = {
         class_type: "H3PerFrameDenoise",
         inputs: {
-          model: [currentModelNode, 0],
+          model: h3RefineBranch(g, [currentModelNode, 0]),
           av_latent: [N.FACE_INJECT_2, 0],
           transform: [N.FACE_CROP_2, 1],
           denoise_multiplier_small_face: 1.0,
@@ -5556,7 +5558,7 @@ function buildGraph(j){
     g[N.FACE_PERFRAME_DENOISE] = {
       class_type: "H3PerFrameDenoise",
       inputs: {
-        model: [currentModelNode, 0],
+        model: h3RefineBranch(g, [currentModelNode, 0]),
         av_latent: [N.FACE_INJECT, 0],
         transform: [N.FACE_CROP, 1],
         denoise_multiplier_small_face: 1.0,
@@ -5598,11 +5600,10 @@ function buildGraph(j){
       _meta: { title: "Face Noise" }
     };
 
-    const frSamplerName = (j ? j.sampler : $("samplerName")?.value) || "res_multistep";
     g[N.FACE_SAMPLER_SELECT] = {
       class_type: "KSamplerSelect",
       inputs: {
-        sampler_name: frSamplerName
+        sampler_name: H3_REFINE_SAMPLER
       },
       _meta: { title: "Face Sampler Select" }
     };
@@ -5742,7 +5743,7 @@ function buildGraph(j){
       g[N.FACE_PERFRAME_DENOISE_2] = {
         class_type: "H3PerFrameDenoise",
         inputs: {
-          model: [currentModelNode, 0],
+          model: h3RefineBranch(g, [currentModelNode, 0]),
           av_latent: [N.FACE_INJECT_2, 0],
           transform: [N.FACE_CROP_2, 1],
           denoise_multiplier_small_face: 1.0,
@@ -6180,25 +6181,10 @@ async function startJob(job){
   }
 }
 
-async function enqueueJobVariant(job, seedUsed, varIdx){
+// start: inicio del primer intento cuando es un reenvío (el tiempo mostrado los incluye a ambos).
+async function submitGraph(graph, seedUsed, varIdx, start = Date.now()){
   jobEnqueuing = true;
-  queueIdleCount = 0;
   try {
-    CONFIG.onSeedUpdate(seedUsed);
-    currentActiveSamplerSlot = (job.runMode === "seg2_only") ? 2 : 1;
-    const variantJob = applyEvolveToJob(job, varIdx);
-    const graph = buildGraph({ ...variantJob, seed: seedUsed });
-
-    // Nueva variante: reset de paneles respetando el modo (en seg2_only se conserva Seg 1)
-    resetPreviewPanes(job.runMode);
-    updateFinalPromptPanel(graph);
-
-    const frTgt = job.faceRefine?.target;
-    const frDesc = frTgt === "hands" ? "Refinado de Manos (HandRefine)" : (frTgt === "face_hands" ? "Refinado Combo (Rostro + Manos)" : (frTgt === "hair" ? "Refinado de Cabello" : (frTgt === "skin" ? "Refinado de Piel" : (frTgt === "body" ? "Refinado de Cuerpo/Persona" : "Refinado Facial (FaceRefine)"))));
-    const interpDesc = `Interpolación de Frames (${job.rife?.engine === 'rtx' ? 'RTX Frame Gen' : 'RIFE'} ${job.rife?.multiplier || 2}x)`;
-    const rtxDesc = job.rtx ? videoUpscaleLabel(job.rtx) : "";
-    const modeName = job.isRtxUpscaleOnly ? rtxDesc : job.isInterpolateOnly ? interpDesc : (job.isFaceRefineOnly ? frDesc : (job.runMode === 'seg1_only' ? 'Solo Seg 1' : (job.runMode === 'seg2_only' ? 'Solo Seg 2 + Final' : 'Vídeo MMH3X2')));
-    log(`🚀 Procesando ${modeName} · Var ${varIdx} (seed ${seedUsed})...`);
     const r = await fetch(server() + "/prompt", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -6219,6 +6205,46 @@ async function enqueueJobVariant(job, seedUsed, varIdx){
 
     const data = await r.json();
     if(data.error) throw new Error(JSON.stringify(data.error));
+
+    pendingSeeds[data.prompt_id] = seedUsed;
+    promptVariantMap[data.prompt_id] = varIdx;
+    promptSteps[data.prompt_id] = "1";
+    currentPromptId = data.prompt_id;
+    h3LastSubmitted = { promptId: data.prompt_id, graph, seed: seedUsed, varIndex: varIdx, start };
+    startTimer(data.prompt_id, "Final", start);
+    pollFallback(data.prompt_id);
+    return data.prompt_id;
+  } finally {
+    jobEnqueuing = false;
+    lastEnqueuedAt = Date.now();
+    queueIdleCount = 0;
+  }
+}
+CONFIG.retryFailedPrompt = function(pid, error){
+  const retry = h3RetryWithoutUndetected(pid, error, submitGraph);
+  return retry && retry.then(() => { delete promptVariantMap[pid]; delete promptSteps[pid]; delete displayedSlots[pid]; });
+};
+
+async function enqueueJobVariant(job, seedUsed, varIdx){
+  jobEnqueuing = true;
+  queueIdleCount = 0;
+  try {
+    CONFIG.onSeedUpdate(seedUsed);
+    currentActiveSamplerSlot = (job.runMode === "seg2_only") ? 2 : 1;
+    const variantJob = applyEvolveToJob(job, varIdx);
+    const graph = buildGraph({ ...variantJob, seed: seedUsed });
+
+    // Nueva variante: reset de paneles respetando el modo (en seg2_only se conserva Seg 1)
+    resetPreviewPanes(job.runMode);
+    updateFinalPromptPanel(graph);
+
+    const frTgt = job.faceRefine?.target;
+    const frDesc = frTgt === "hands" ? "Refinado de Manos (HandRefine)" : (frTgt === "face_hands" ? "Refinado Combo (Rostro + Manos)" : (frTgt === "hair" ? "Refinado de Cabello" : (frTgt === "skin" ? "Refinado de Piel" : (frTgt === "body" ? "Refinado de Cuerpo/Persona" : "Refinado Facial (FaceRefine)"))));
+    const interpDesc = `Interpolación de Frames (${job.rife?.engine === 'rtx' ? 'RTX Frame Gen' : 'RIFE'} ${job.rife?.multiplier || 2}x)`;
+    const rtxDesc = job.rtx ? videoUpscaleLabel(job.rtx) : "";
+    const modeName = job.isRtxUpscaleOnly ? rtxDesc : job.isInterpolateOnly ? interpDesc : (job.isFaceRefineOnly ? frDesc : (job.runMode === 'seg1_only' ? 'Solo Seg 1' : (job.runMode === 'seg2_only' ? 'Solo Seg 2 + Final' : 'Vídeo MMH3X2')));
+    log(`🚀 Procesando ${modeName} · Var ${varIdx} (seed ${seedUsed})...`);
+    await submitGraph(graph, seedUsed, varIdx);
 
     stageTimers.startPrompt = Date.now();
     stageTimers.startSeg1 = Date.now();
@@ -6257,17 +6283,11 @@ async function enqueueJobVariant(job, seedUsed, varIdx){
       }, 500);
     }
 
-    pendingSeeds[data.prompt_id] = seedUsed;
-    promptVariantMap[data.prompt_id] = varIdx;
-    currentPromptId = data.prompt_id;
     if(!job.isFaceRefineOnly && !job.isInterpolateOnly && !job.isRtxUpscaleOnly && !job.latentRefine?.enabled){
       lastBaseJob = { ...variantJob, evolve: null, seed: seedUsed, seedMode: "fixed", batchSize: 1 };
       if($("btnRefineLast")) $("btnRefineLast").disabled = false;
     }
-    promptSteps[data.prompt_id] = "1";
     createGeneratingCard(varIdx, seedUsed);
-    startTimer(data.prompt_id, "Final");
-    pollFallback(data.prompt_id);
   } catch(e){
     log(`❌ No se pudo encolar: ${e.message}`, "l-err");
     // NO drenar la cola ni avanzar el batch aquí: common.js ya hace
