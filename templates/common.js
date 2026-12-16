@@ -1807,6 +1807,23 @@ async function stopCurrentVideo(){
   processNextBatch();
 }
 
+// --- VACIAR COLA (jobQueue y activeJob los declara cada UI) ---
+// Variantes del job activo que aún no se han enviado a ComfyUI.
+function pendingVariants(){
+  return activeJob ? Math.max(0, totalBatchSize - currentBatchIndex - 1) : 0;
+}
+
+// Cancela todo lo que espera en esta UI sin tocar la variante en curso.
+// No borra la cola de ComfyUI: ahí puede haber trabajos de otras UIs.
+function clearPendingQueue(){
+  const jobs = jobQueue.length;
+  const variants = pendingVariants();
+  jobQueue = [];
+  if(variants) totalBatchSize = currentBatchIndex + 1;
+  updateQueueUI();
+  log(`🧹 Cola vaciada: ${jobs} job(s) y ${variants} variante(s) pendiente(s) cancelados.${activeJob ? " La generación en curso continúa." : ""}`, "l-ok");
+}
+
 let _stoppingAll = false;
 async function stopAll(){
   if(_stoppingAll) return;

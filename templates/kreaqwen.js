@@ -3824,11 +3824,12 @@ async function runSingleGeneration(index){
 
 async function startJob(job){
   activeJob = job;
+  // Antes de las subidas: "Vaciar cola" puede recortar el batch mientras duran.
+  totalBatchSize = job.batchSize || 1;
+  currentBatchIndex = 0;
   updateQueueUI();
   try {
     await ensureSocketConnected();
-    totalBatchSize = job.batchSize || 1;
-    currentBatchIndex = 0;
     setRun("busy", `KreaQwen #${job.id} en proceso (${job.comboMode})...`);
     enableStopButtons(true);
     await runSingleGeneration(0);
@@ -3853,7 +3854,7 @@ function enqueueGeneration(isBaseOnly = false){
 
 function updateQueueUI(){
   const count = jobQueue.length;
-  if($("btnClearQueue")) $("btnClearQueue").disabled = count === 0;
+  if($("btnClearQueue")) $("btnClearQueue").disabled = (count === 0 && pendingVariants() === 0);
 
   // Auto-recuperación si activeJob quedó huérfano con ComfyUI en reposo
   // (patrón mmh3x2/minimaxh3): un POST colgado dejaba la cola atascada.
@@ -4831,12 +4832,7 @@ function initKreaQwenUI() {
   $("btnClearGallery")?.addEventListener("click", clearGallery);
   renderGallery();
 
-  $("btnClearQueue")?.addEventListener("click", () => {
-    jobQueue = [];
-    finishCurrentJob();
-    updateQueueUI();
-    log("🗑️ Cola de trabajos vaciada y estado restablecido a reposo.", "l-info");
-  });
+  $("btnClearQueue")?.addEventListener("click", clearPendingQueue);
 
   // --- Envío entre WebUIs (con arranque automático del destino) ---
   async function openExternalWebUI(targetPort, targetPage, filename, subfolder, label){

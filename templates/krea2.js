@@ -821,7 +821,7 @@ let jobCounter = 0;
 function updateQueueUI(){
   const count = jobQueue.length;
   const clearBtn = $("btnClearQueue");
-  if(clearBtn) clearBtn.disabled = count === 0;
+  if(clearBtn) clearBtn.disabled = (count === 0 && pendingVariants() === 0);
 
   // Auto-recuperación si activeJob quedó huérfano con ComfyUI en reposo
   // (patrón mmh3x2/minimaxh3): un POST colgado dejaba la cola atascada.
@@ -1122,11 +1122,12 @@ async function runSingleGeneration(index) {
 
 async function startJob(job){
   activeJob = job;
+  // Antes de las subidas: "Vaciar cola" puede recortar el batch mientras duran.
+  totalBatchSize = job.batchSize || 1;
+  currentBatchIndex = 0;
   updateQueueUI();
   try {
     await ensureSocketConnected();
-    totalBatchSize = job.batchSize || 1;
-    currentBatchIndex = 0;
     batchSeedMode = job.samplerSeedMode || "random";
     setRun("busy", `Job #${job.id} en proceso · ${job.batchSize} variante(s)...`);
     enableStopButtons(true);
@@ -1166,12 +1167,7 @@ async function enqueueGeneration(){
   }
 }
 
-$("btnClearQueue")?.addEventListener("click", () => {
-  const count = jobQueue.length;
-  jobQueue = [];
-  updateQueueUI();
-  if(count) log(`🧹 Cola vacía (${count} job(s) eliminados).`, "l-ok");
-});
+$("btnClearQueue")?.addEventListener("click", clearPendingQueue);
 
 $("btnGenerate").addEventListener("click", () => enqueueGeneration());
 

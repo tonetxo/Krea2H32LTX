@@ -2976,7 +2976,7 @@ function validateJob(job){
 
 function updateQueueUI(){
   const count = jobQueue.length;
-  $("btnClearQueue").disabled = (count === 0 && !activeJob);
+  $("btnClearQueue").disabled = (count === 0 && pendingVariants() === 0);
   const activeRemaining = activeJob ? Math.max(1, totalBatchSize - currentBatchIndex) : 0;
   const queued = jobQueue.reduce((a, j) => a + (j.batchSize || 1), 0);
   const total = activeRemaining + queued + (serverQueueState.pending || 0);
@@ -2996,7 +2996,7 @@ function updateQueueUI(){
   });
 }
 $("queueItemsToggle").addEventListener("click", () => $("queueItemsAccordion").classList.toggle("open"));
-$("btnClearQueue").addEventListener("click", () => { const n = jobQueue.length; jobQueue = []; updateQueueUI(); log(`🗑️ Cola vaciada (${n} jobs).`, "l-ok"); });
+$("btnClearQueue").addEventListener("click", clearPendingQueue);
 
 async function enqueueJob(job){
   if(!validateJob(job)) return;
@@ -3010,6 +3010,9 @@ async function enqueueJob(job){
 }
 async function startJob(job){
   activeJob = job;
+  // Antes de las subidas: "Vaciar cola" puede recortar el batch mientras duran.
+  totalBatchSize = job.batchSize || 1;
+  currentBatchIndex = 0;
   updateQueueUI();
   try {
     await ensureSocketConnected();
@@ -3034,8 +3037,6 @@ async function startJob(job){
       try { job.vcFinalEndImageName = (await uploadInputImage(job.vcFinalEndImage)).name; }
       finally { uploadInProgress = false; }
     }
-    totalBatchSize = job.batchSize || 1;
-    currentBatchIndex = 0;
     batchSeedMode = job.seedMode === "random" ? "random" : "fixed";
     $("time1").textContent = "";
     setRun("busy", job.onDemand ? `Post-proceso de ${job.sourceMedia.filename}...` : `Job #${job.id} · ${totalBatchSize} variante(s)...`);

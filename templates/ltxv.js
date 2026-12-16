@@ -803,7 +803,7 @@ function nearest32(v){ return Math.round(v / 32) * 32; }
 function updateQueueUI(){
   const count = jobQueue.length;
   const clearBtn = $("btnClearQueue");
-  if(clearBtn) clearBtn.disabled = count === 0;
+  if(clearBtn) clearBtn.disabled = (count === 0 && pendingVariants() === 0);
 
   // Auto-recuperación si activeJob quedó huérfano con ComfyUI en reposo
   // (patrón mmh3x2/minimaxh3): un POST colgado dejaba la cola atascada.
@@ -5095,12 +5095,13 @@ async function runSingleGeneration(index) {
 
 async function startJob(job){
   activeJob = job;
+  // Antes de las subidas: "Vaciar cola" puede recortar el batch mientras duran.
+  totalBatchSize = job.batchSize || 1;
+  currentBatchIndex = 0;
   updateQueueUI();
   try {
     await ensureSocketConnected();
     if(!(job.isInterpolateOnly || job.isRtxUpscaleOnly)) await ensureJobImageUploaded(job);
-    totalBatchSize = job.batchSize || 1;
-    currentBatchIndex = 0;
     generationStep = 1;
       job.currentVariantIndex = null;
     // Limpiamos tiempos de jobs anteriores para evitar confusión visual.
@@ -5146,12 +5147,7 @@ async function enqueueGeneration(firstPassOnly){
   }
 }
 
-$("btnClearQueue")?.addEventListener("click", () => {
-  const count = jobQueue.length;
-  jobQueue = [];
-  updateQueueUI();
-  if(count) log(`🧹 Cola vacía (${count} job(s) eliminados).`, "l-ok");
-});
+$("btnClearQueue")?.addEventListener("click", clearPendingQueue);
 
 $("btnFirstPass").addEventListener("click",()=>enqueueGeneration(true));
 $("btnFull").addEventListener("click",()=>enqueueGeneration(false));

@@ -3410,7 +3410,7 @@ let queueIdleCount = 0;
 function updateQueueUI(){
   const count = jobQueue.length;
   const clearBtn = $("btnClearQueue");
-  if(clearBtn) clearBtn.disabled = (count === 0 && !activeJob);
+  if(clearBtn) clearBtn.disabled = (count === 0 && pendingVariants() === 0);
 
   // Auto-recuperación si activeJob quedó huérfano con ComfyUI en reposo
   // (mismo mecanismo que mmh3x2: un fetch colgado sin timeout o un POST
@@ -8379,6 +8379,9 @@ async function runSingleGeneration(index) {
 
 async function startJob(job){
   activeJob = job;
+  // Antes de las subidas: "Vaciar cola" puede recortar el batch mientras duran.
+  totalBatchSize = job.batchSize || 1;
+  currentBatchIndex = 0;
   updateQueueUI();
   try {
     await ensureSocketConnected();
@@ -8388,8 +8391,6 @@ async function startJob(job){
     } finally {
       jobH3UploadInProgress = false;
     }
-    totalBatchSize = job.batchSize || 1;
-    currentBatchIndex = 0;
     variantCounter = 0;
     batchSeedMode = job.seedMode === "random" ? "random" : "fixed";
     window.currentBatchMode = false;
@@ -8460,12 +8461,7 @@ async function enqueueGeneration(){
   }
 }
 
-$("btnClearQueue")?.addEventListener("click", () => {
-  const count = jobQueue.length;
-  jobQueue = [];
-  updateQueueUI();
-  if(count) log(`🧹 Cola vacía (${count} job(s) eliminados).`, "l-ok");
-});
+$("btnClearQueue")?.addEventListener("click", clearPendingQueue);
 
 $("btnGenerate").addEventListener("click",()=>enqueueGeneration());
 

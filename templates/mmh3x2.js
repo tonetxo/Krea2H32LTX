@@ -1927,7 +1927,7 @@ let lastEnqueuedAt = 0;
 function updateQueueUI(){
   const count = jobQueue.length;
   const clearBtn = $("btnClearQueue");
-  if(clearBtn) clearBtn.disabled = (count === 0 && !activeJob);
+  if(clearBtn) clearBtn.disabled = (count === 0 && pendingVariants() === 0);
 
   // Auto-recuperación si activeJob quedó huérfano con ComfyUI en reposo
   if(activeJob && !jobEnqueuing && currentPromptId && (Date.now() - lastEnqueuedAt > 6000) && typeof serverQueueState !== "undefined" && serverQueueState.running === 0 && serverQueueState.pending === 0){
@@ -6162,13 +6162,14 @@ async function queueJob(runMode){
 
 async function startJob(job){
   activeJob = job;
+  // Antes de las subidas: "Vaciar cola" puede recortar el batch mientras duran.
+  totalBatchSize = job.batchSize || 1;
+  currentBatchIndex = 0;
   jobEnqueuing = true;
   queueIdleCount = 0;
   updateQueueUI();
   try {
     await ensureSocketConnected();
-    totalBatchSize = job.batchSize || 1;
-    currentBatchIndex = 0;
     variantCounter = 0;
     const seedUsed = job.seedMode === "random" ? Math.floor(Math.random()*1000000000) : job.seed;
     variantCounter++;
@@ -6698,13 +6699,7 @@ window.addEventListener("DOMContentLoaded", () => {
   });
 
   // btnStopVideo y btnStopAll ya los registra common.js en initCommon().
-  if($("btnClearQueue")) $("btnClearQueue").addEventListener("click", () => {
-    jobQueue = [];
-    activeJob = null;
-    currentPromptId = null;
-    updateQueueUI();
-    log("Cola de tareas vaciada y estado reseteado", "l-ok");
-  });
+  $("btnClearQueue")?.addEventListener("click", clearPendingQueue);
 
   if($("btnRefreshHistory")) $("btnRefreshHistory").addEventListener("click", () => { loadVideoHistory(); });
 
