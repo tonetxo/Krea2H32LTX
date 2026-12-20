@@ -12,6 +12,9 @@
   "llamacpp": {
     "url": "http://127.0.0.1:8080"
   },
+  "basalt": {
+    "url": "http://127.0.0.1:8090"
+  },
   "ports": {
     "ltxv": 8000,
     "krea2": 8001,

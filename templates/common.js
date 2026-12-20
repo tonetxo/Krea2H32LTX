@@ -1495,7 +1495,10 @@ function cleanOllamaResponse(raw){
 
 async function streamLlamaCppGenerate(payload, outputEl, onChunk, signal){
   const rawModel = payload.model || "";
-  const modelName = rawModel.replace(/^llamacpp:/, "");
+  const isBasalt = rawModel.startsWith("basalt:");
+  const modelName = rawModel.replace(/^(?:llamacpp|basalt):/, "");
+  const backendLabel = isBasalt ? "Basalt" : "llama.cpp";
+  const endpoint = isBasalt ? "/basalt/v1/chat/completions" : "/llamacpp/v1/chat/completions";
   const messages = [];
 
   if(payload.system && payload.system.trim()){
@@ -1533,12 +1536,12 @@ async function streamLlamaCppGenerate(payload, outputEl, onChunk, signal){
   const origPlaceholder = outputEl ? outputEl.placeholder : "";
   if(outputEl){
     outputEl.value = "";
-    outputEl.placeholder = "Generando prompt con llama.cpp...";
+    outputEl.placeholder = "Generando prompt con " + backendLabel + "...";
   }
 
   const startTime = Date.now();
 
-  const r = await fetch("/llamacpp/v1/chat/completions", {
+  const r = await fetch(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(reqBody),
@@ -1559,45 +1562,52 @@ async function streamLlamaCppGenerate(payload, outputEl, onChunk, signal){
     throw new Error(errMsg);
   }
 
-  const reader = r.body.getReader();
-  const decoder = new TextDecoder("utf-8");
   let accumulated = "";
-  let buffer = "";
+  const ct = (r.headers.get("content-type") || "").toLowerCase();
+  if(ct.includes("application/json")){
+    const data = await r.json();
+    accumulated = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "";
+    if(onChunk && accumulated) onChunk(accumulated);
+  } else {
+    const reader = r.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
 
-  while(true){
-    const { done, value } = await reader.read();
-    if(done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() || "";
+    while(true){
+      const { done, value } = await reader.read();
+      if(done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
 
-    for(const rawLine of lines){
-      const line = rawLine.trim();
-      if(!line || !line.startsWith("data:")) continue;
-      const dataStr = line.slice(5).trim();
-      if(dataStr === "[DONE]") break;
-      try {
-        const json = JSON.parse(dataStr);
-        const delta = json.choices && json.choices[0] && json.choices[0].delta;
-        if(delta){
-          const chunk = delta.content || "";
-          if(chunk){
-            accumulated += chunk;
-            if(outputEl){
-              if(accumulated.includes("</think>")){
-                const after = accumulated.split(/<\/think>/i).pop().trimStart();
-                if(after) outputEl.value = after;
-              } else if(accumulated.includes("</thought>")){
-                const after = accumulated.split(/<\/thought>/i).pop().trimStart();
-                if(after) outputEl.value = after;
-              } else {
-                outputEl.value = accumulated;
+      for(const rawLine of lines){
+        const line = rawLine.trim();
+        if(!line || !line.startsWith("data:")) continue;
+        const dataStr = line.slice(5).trim();
+        if(dataStr === "[DONE]") break;
+        try {
+          const json = JSON.parse(dataStr);
+          const delta = json.choices && json.choices[0] && json.choices[0].delta;
+          if(delta){
+            const chunk = delta.content || "";
+            if(chunk){
+              accumulated += chunk;
+              if(outputEl){
+                if(accumulated.includes("</think>")){
+                  const after = accumulated.split(/<\/think>/i).pop().trimStart();
+                  if(after) outputEl.value = after;
+                } else if(accumulated.includes("</thought>")){
+                  const after = accumulated.split(/<\/thought>/i).pop().trimStart();
+                  if(after) outputEl.value = after;
+                } else {
+                  outputEl.value = accumulated;
+                }
               }
+              if(onChunk) onChunk(chunk);
             }
-            if(onChunk) onChunk(chunk);
           }
-        }
-      } catch(_){}
+        } catch(_){}
+      }
     }
   }
 
@@ -1612,7 +1622,7 @@ async function streamLlamaCppGenerate(payload, outputEl, onChunk, signal){
 
 async function streamOllamaGenerate(payload, outputEl, onChunk, signal){
   const model = payload.model || "";
-  if(model.startsWith("llamacpp:")){
+  if(model.startsWith("llamacpp:") || model.startsWith("basalt:")){
     return streamLlamaCppGenerate(payload, outputEl, onChunk, signal);
   }
 
@@ -1720,6 +1730,7 @@ async function loadEnhancerModels(){
 
   let ollamaModels = [];
   let llamacppModels = [];
+  let basaltModels = [];
 
   const fetchOllama = (async () => {
     try {
@@ -1751,9 +1762,38 @@ async function loadEnhancerModels(){
     }
   })();
 
-  await Promise.allSettled([fetchOllama, fetchLlamaCpp]);
+  const fetchBasalt = (async () => {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 3500);
+      const r = await fetch("/basalt/v1/models", { signal: ctrl.signal });
+      clearTimeout(timer);
+      if(r.ok){
+        const data = await r.json();
+        basaltModels = data.data || [];
+      }
+    } catch(e){
+      console.warn("Basalt no disponible:", e.message);
+    }
+  })();
+
+  await Promise.allSettled([fetchOllama, fetchLlamaCpp, fetchBasalt]);
 
   sel.innerHTML = '<option value="">-- Seleccionar modelo --</option>';
+
+  if(basaltModels.length > 0){
+    const grp = document.createElement("optgroup");
+    grp.label = "Basalt";
+    for(const m of basaltModels){
+      const opt = document.createElement("option");
+      const id = m.id || m.name;
+      opt.value = "basalt:" + id;
+      const isVision = m.architecture && Array.isArray(m.architecture.input_modalities) && m.architecture.input_modalities.includes("image");
+      opt.textContent = id + (isVision ? " [vision]" : "");
+      grp.appendChild(opt);
+    }
+    sel.appendChild(grp);
+  }
 
   if(llamacppModels.length > 0){
     const grp = document.createElement("optgroup");
@@ -1781,8 +1821,8 @@ async function loadEnhancerModels(){
     sel.appendChild(grp);
   }
 
-  if(llamacppModels.length === 0 && ollamaModels.length === 0){
-    sel.innerHTML = '<option value="">Ningún modelo disponible (Ollama/llama.cpp offline)</option>';
+  if(basaltModels.length === 0 && llamacppModels.length === 0 && ollamaModels.length === 0){
+    sel.innerHTML = '<option value="">Ningún modelo disponible (Ollama/llama.cpp/Basalt offline)</option>';
     return;
   }
 
@@ -2611,7 +2651,7 @@ function enhancerOutputText(raw){
 
 async function refineEnhancedPrompt(fromPrompt = false){
   const model = $("enhancerModel").value;
-  if(!model){ log("⚠️ Selecciona un modelo de LLM (Ollama / llama.cpp)", "l-err"); return; }
+  if(!model){ log("⚠️ Selecciona un modelo de LLM (Ollama / llama.cpp / Basalt)", "l-err"); return; }
   const changes = $("enhancerRefineInput").value.trim();
   if(!changes){ log("⚠️ Escribe los cambios que quieres aplicar al prompt", "l-err"); return; }
   const out = $("enhancerOutput").value.trim();

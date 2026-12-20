@@ -57,7 +57,10 @@ def build_config(json_file, output_html, header_sub):
         'model_count_label': '',
         'mmh3x2_ui_port': MMH3X2_UI_PORT,
         'ltxv_ui_port': LTXV_UI_PORT,
-        'extra_consts': {'AVAILABLE_TAEH3': filter_names(get_file_list(VAE_APPROX_DIR), include=('taeh3',))},
+        'extra_consts': {
+            'AVAILABLE_TAEH3': filter_names(get_file_list(VAE_APPROX_DIR), include=('taeh3',)),
+            'LLM_BASALT_URL': config_loader.get_basalt_url(),
+        },
     }
 
 def main():

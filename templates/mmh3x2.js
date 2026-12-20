@@ -4106,12 +4106,15 @@ function buildGraph(j){
       if(ollamaModel.startsWith("llamacpp:")){
         g[N.OLLAMA_CONN].inputs.url = "http://127.0.0.1:8080";
         g[N.OLLAMA_CONN].inputs.model = ollamaModel.replace(/^llamacpp:/, "");
+      } else if(ollamaModel.startsWith("basalt:")){
+        g[N.OLLAMA_CONN].inputs.url = (typeof LLM_BASALT_URL !== "undefined" ? LLM_BASALT_URL : "http://127.0.0.1:8090");
+        g[N.OLLAMA_CONN].inputs.model = ollamaModel.replace(/^basalt:/, "");
       } else {
         g[N.OLLAMA_CONN].inputs.url = "http://127.0.0.1:11434";
         g[N.OLLAMA_CONN].inputs.model = ollamaModel.replace(/^ollama:/, "");
       }
     } else {
-      log("Modo Asistido requiere un modelo en Ollama / llama.cpp. Se usa el del workflow.", "l-warn");
+      log("Modo Asistido requiere un modelo en Ollama / llama.cpp / Basalt. Se usa el del workflow.", "l-warn");
     }
 
     // Si el usuario dejó Prompt 2 vacío en modo Asistido, indicar continuación fluida por defecto

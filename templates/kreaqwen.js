@@ -4036,7 +4036,7 @@ function finishCurrentJob(){
   if(chain){
     chain.innerHTML = `
       <option value="off">Desactivado</option>
-      <option value="ollama">LLM (Ollama / llama.cpp)</option>
+      <option value="ollama">LLM (Ollama / llama.cpp / Basalt)</option>
     `;
     chain.value = "ollama";
   }

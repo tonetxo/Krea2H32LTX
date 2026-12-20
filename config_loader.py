@@ -202,6 +202,12 @@ def get_llamacpp_url():
     return cfg.get("llamacpp", {}).get("url") or os.environ.get("LLAMACPP_URL", "http://127.0.0.1:8080")
 
 
+def get_basalt_url():
+    """Devuelve la URL del servidor Basalt (API compatible con OpenAI)."""
+    cfg = load_config()
+    return cfg.get("basalt", {}).get("url") or os.environ.get("BASALT_URL", "http://127.0.0.1:8090")
+
+
 def get_lut_dirs():
     """Devuelve los directorios de LUTs (.cube) que ComfyUI expone.
 

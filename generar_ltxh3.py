@@ -64,6 +64,7 @@ def main():
             # URLs vistas desde ComfyUI: las usa el nodo OllamaConnectivityV2 del grafo.
             'LLM_OLLAMA_URL': config_loader.get_ollama_url(),
             'LLM_LLAMACPP_URL': config_loader.get_llamacpp_url(),
+            'LLM_BASALT_URL': config_loader.get_basalt_url(),
             'LTXH3_UI_PORT': LTXH3_UI_PORT,
         },
     })

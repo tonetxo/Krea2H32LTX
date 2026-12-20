@@ -49,6 +49,7 @@ def get_backend():
 BACKEND = get_backend()
 OLLAMA = config_loader.get_ollama_url()
 LLAMACPP = config_loader.get_llamacpp_url()
+BASALT = config_loader.get_basalt_url()
 
 # ComfyUI's output dir holds subfolders per SaveImage filename_prefix.
 # Override via env var KREA2_OUTPUT_DIR or third CLI arg.
@@ -208,6 +209,7 @@ def _parse_byte_range(header, total):
 PROXY_PREFIXES = ("/system_stats", "/prompt", "/history", "/upload/image", "/queue", "/interrupt", "/free", "/ltxweb/", "/internal/logs")
 OLLAMA_PREFIXES = ("/api",)
 LLAMACPP_PREFIXES = ("/llamacpp",)
+BASALT_PREFIXES = ("/basalt",)
 WS_PREFIX = "/ws"
 
 # Únicos ficheiros estáticos que se sirven: las páginas generadas
@@ -533,6 +535,7 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
     PROXY_ROUTES = (
         (OLLAMA_PREFIXES, lambda: OLLAMA, True),
         (LLAMACPP_PREFIXES, lambda: LLAMACPP, True),
+        (BASALT_PREFIXES, lambda: BASALT, True),
         (PROXY_PREFIXES, get_backend, False),
     )
 
@@ -1223,6 +1226,10 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
             path_to_forward = path_to_forward[len("/llamacpp"):]
             if not path_to_forward.startswith("/"):
                 path_to_forward = "/" + path_to_forward
+        elif base == BASALT and path_to_forward.startswith("/basalt"):
+            path_to_forward = path_to_forward[len("/basalt"):]
+            if not path_to_forward.startswith("/"):
+                path_to_forward = "/" + path_to_forward
         # http.server decodifica la línea de petición como latin-1: un cliente que
         # envíe bytes no ASCII sin codificar (p.ej. "sofá" en crudo) hacía que
         # urllib reventase con UnicodeEncodeError y el cliente se quedaba sin
@@ -1267,13 +1274,15 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
         # que Ollama o llama-server puedan haber reseteado por carga/descarga de modelos.
         req.add_header("Connection", "close")
 
-        # Si reenviamos a Ollama o llama.cpp, reescribimos el Origin: Ollama y llama-server
+        # Si reenviamos a Ollama, llama.cpp o Basalt, reescribimos el Origin: estos servidores
         # esperan peticiones locales para evitar bloqueos CORS. Este rewrite afecta ÚNICAMENTE
         # al tráfico proxy saliente; los endpoints locales siguen protegidos por _allowed_origin().
         if base == OLLAMA:
             req.add_header("Origin", "http://127.0.0.1:11434")
         elif base == LLAMACPP:
             req.add_header("Origin", "http://127.0.0.1:8080")
+        elif base == BASALT:
+            req.add_header("Origin", BASALT)
 
         # Siempre añadimos los headers CORS correctos para el cliente en la respuesta,
         # pero solo si el origen del cliente es same-origin (mismo host:port).

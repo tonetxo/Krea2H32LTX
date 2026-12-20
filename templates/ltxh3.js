@@ -1071,10 +1071,18 @@ for(const [id, key] of [["promptLtx", "promptLtx"], ["promptH3", "promptH3"], ["
 }
 $("prompt").addEventListener("input", saveState);
 function updateLlmKeepAliveHint(){
-  const isCpp = ($("llmModel").value || "").startsWith("llamacpp:");
+  const val = $("llmModel").value || "";
+  const isCpp = val.startsWith("llamacpp:");
+  const isBasalt = val.startsWith("basalt:");
   const el = $("llmKeepAliveHint");
-  el.style.display = isCpp ? "block" : "none";
-  el.textContent = isCpp ? "ℹ️ llama.cpp ignora keep_alive y mantiene el modelo en VRAM/RAM hasta detener el servidor." : "";
+  el.style.display = (isCpp || isBasalt) ? "block" : "none";
+  if(isBasalt){
+    el.textContent = "ℹ️ Basalt ignora keep_alive y libera la VRAM automáticamente al quedar inactivo.";
+  } else if(isCpp){
+    el.textContent = "ℹ️ llama.cpp ignora keep_alive y mantiene el modelo en VRAM/RAM hasta detener el servidor.";
+  } else {
+    el.textContent = "";
+  }
 }
 $("llmModel").addEventListener("change", () => { state.llm.model = $("llmModel").value; updateLlmKeepAliveHint(); saveState(); });
 $("llmUrl").addEventListener("change", () => { state.llm.url = $("llmUrl").value.trim(); saveState(); });
@@ -1082,19 +1090,20 @@ $("llmTemp").addEventListener("input", () => { state.llm.temp = parseFloat($("ll
 $("llmCtx").addEventListener("change", () => { state.llm.ctx = parseInt($("llmCtx").value, 10) || 8192; saveState(); });
 $("llmKeepAlive").addEventListener("change", () => { state.llm.keepAlive = parseInt($("llmKeepAlive").value, 10) || 0; saveState(); });
 
-// Modelos de Ollama y llama.cpp vistos a través del proxy de serve.py.
+// Modelos de Ollama, llama.cpp y Basalt vistos a través del proxy de serve.py.
 async function loadLlmModels(){
   const sel = $("llmModel");
   const get = async (url, pick) => {
     try { const r = await fetch(url, { signal: AbortSignal.timeout(3500) }); return r.ok ? pick(await r.json()) : []; }
     catch(_){ return []; }
   };
-  const [cpp, oll] = await Promise.all([
+  const [bas, cpp, oll] = await Promise.all([
+    get("/basalt/v1/models", d => (d.data || []).map(m => m.id || m.name)),
     get("/llamacpp/v1/models", d => (d.data || []).map(m => m.id || m.name)),
     get("/api/tags", d => (d.models || []).map(m => m.name)),
   ]);
   sel.innerHTML = '<option value="">-- Seleccionar modelo --</option>';
-  for(const [label, prefix, names] of [["llama.cpp", "llamacpp", cpp], ["Ollama", "ollama", oll]]){
+  for(const [label, prefix, names] of [["Basalt", "basalt", bas], ["llama.cpp", "llamacpp", cpp], ["Ollama", "ollama", oll]]){
     if(!names.length) continue;
     const grp = document.createElement("optgroup");
     grp.label = label;
@@ -1113,7 +1122,10 @@ async function loadLlmModels(){
 function llmTarget(llm){
   const [kind, ...rest] = (llm.model || "").split(":");
   const model = rest.join(":");
-  const url = llm.url || (kind === "ollama" ? LLM_OLLAMA_URL : LLM_LLAMACPP_URL);
+  let defaultUrl = LLM_LLAMACPP_URL;
+  if(kind === "ollama") defaultUrl = LLM_OLLAMA_URL;
+  else if(kind === "basalt") defaultUrl = (typeof LLM_BASALT_URL !== "undefined" ? LLM_BASALT_URL : "http://127.0.0.1:8090");
+  const url = llm.url || defaultUrl;
   return { url, model: model || llm.model };
 }
 
