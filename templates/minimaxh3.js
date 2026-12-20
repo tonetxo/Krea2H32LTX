@@ -411,6 +411,12 @@ $("unetSelect")?.addEventListener("change", (e) => {
   } else {
     setAttentionOptimizerUI("h3-optimizations");
     saveAttentionOptimizer({ mode: "h3-optimizations" });
+    const curBs = getBlockSparseState();
+    if(BLOCK_SPARSE_MODES[curBs.selection] === "vsa"){
+      const cleanBs = { ...curBs, selection: BLOCK_SPARSE_DEFAULTS.selection };
+      setBlockSparseUI(cleanBs);
+      saveBlockSparse(cleanBs);
+    }
   }
   const sol = getSolH3State();
   if(sol.enabled){ sol.enabled = false; setSolH3UI(sol); saveSolH3(sol); }
@@ -625,6 +631,13 @@ function restoreH3Settings(){
     if(s.attentionOptimizer){ setAttentionOptimizerUI(s.attentionOptimizer.mode); saveAttentionOptimizer(s.attentionOptimizer); }
     if(s.aimdo){ setAimdoUI(s.aimdo); saveAimdo(s.aimdo); }
     if(s.blockSparse){ setBlockSparseUI(s.blockSparse); saveBlockSparse(s.blockSparse); }
+    if(fastH3TrainedKeep($("unetSelect")?.value) == null && getAttentionOptimizerState().mode === "block-sparse" && BLOCK_SPARSE_MODES[getBlockSparseState().selection] === "vsa"){
+      setAttentionOptimizerUI("h3-optimizations");
+      saveAttentionOptimizer({ mode: "h3-optimizations" });
+      const cleanBs = { ...getBlockSparseState(), selection: BLOCK_SPARSE_DEFAULTS.selection };
+      setBlockSparseUI(cleanBs);
+      saveBlockSparse(cleanBs);
+    }
     if(s.mode){ setModeUI(s.mode); }
     if(s.refImageSize && $("refImageSize")) $("refImageSize").value = s.refImageSize;
     if(typeof s.r2vAnchorFirst === "boolean" && $("r2vAnchorFirst")) $("r2vAnchorFirst").checked = s.r2vAnchorFirst;
@@ -5389,10 +5402,16 @@ function buildGraph(job){
   }
 
   // 2. Optimizador sparse (exclusivo mutuo). Se aplica ANTES de SigmaShift/Spectrum.
-  const optimizerState = j ? j.attentionOptimizer : getAttentionOptimizerState();
-  if(fastH3TrainedKeep(g[N.UNET]?.inputs?.unet_name) != null){
-    const bsCheck = j ? j.blockSparse : getBlockSparseState();
-    if(optimizerState.mode !== "block-sparse" || BLOCK_SPARSE_MODES[bsCheck?.selection] !== "vsa"){
+  const rawOptimizerState = j ? j.attentionOptimizer : getAttentionOptimizerState();
+  const rawBsCheck = j ? j.blockSparse : getBlockSparseState();
+  const isFastH3Unet = fastH3TrainedKeep(g[N.UNET]?.inputs?.unet_name) != null;
+  const vsaInvalid = !isFastH3Unet && rawOptimizerState.mode === "block-sparse" && BLOCK_SPARSE_MODES[rawBsCheck?.selection] === "vsa";
+  const optimizerState = vsaInvalid ? { ...rawOptimizerState, mode: "h3-optimizations" } : rawOptimizerState;
+  if(vsaInvalid){
+    log("⚠️ VSA (FastH3) solo funciona con checkpoints FastH3: cambiando automáticamente a H3-Optimizations.", "l-warn");
+  }
+  if(isFastH3Unet){
+    if(optimizerState.mode !== "block-sparse" || BLOCK_SPARSE_MODES[rawBsCheck?.selection] !== "vsa"){
       log("⚠️ Checkpoint FastH3 sin VSA: está entrenado con VSA; elige Block Sparse → VSA (FastVideo)", "l-warn");
     }
   }
