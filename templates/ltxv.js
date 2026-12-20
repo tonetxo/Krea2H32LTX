@@ -4260,7 +4260,7 @@ function buildGraph(mode, job){
       if (base === diffBase) return false;
       return !m.includes("diffusion_models") && (base.includes("ltx-") || base.includes("ltx_") || base.includes("sulphur"));
     };
-    const baseCkpt = availableLtxvModels.find(looksLikeLtxCkpt) || "Ligazón para Stable-Diffusion/ltx-2.5-av-proj-ref.safetensors";
+    const baseCkpt = availableLtxvModels.find(looksLikeLtxCkpt) || "ltx-2.5-av-proj-ref.safetensors";
 
     const textEncoderChoice = (j ? j.textEncoder : $("textEncoderSelect")?.value) || "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot-v2.safetensors";
     if(g[N.LTXAV_TEXT_ENCODER] && g[N.LTXAV_TEXT_ENCODER].inputs){
@@ -4323,7 +4323,7 @@ function buildGraph(mode, job){
       if (base === diffBase2) return false;
       return !m.includes("diffusion_models") && (base.includes("ltx-") || base.includes("ltx_") || base.includes("sulphur"));
     };
-    const baseCkpt = availableLtxvModels.find(looksLikeLtxCkpt2) || "Ligazón para Stable-Diffusion/ltx-2.5-av-proj-ref.safetensors";
+    const baseCkpt = availableLtxvModels.find(looksLikeLtxCkpt2) || "ltx-2.5-av-proj-ref.safetensors";
     g["617"].class_type = "LTXVAudioVAELoader";
     g["617"].inputs.ckpt_name = isDiffusionModel ? baseCkpt : modelChoice;
   }

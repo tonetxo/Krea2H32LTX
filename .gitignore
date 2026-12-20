@@ -12,3 +12,16 @@ MiniMaxH3_I2V.json
 video_ltx2_3_i2v_comfyui.json
 # Notas de sesión locales (rutas, modelos y resultados de esta máquina)
 ESTADO_SESION.md
+# Guías, notas y workflows de prueba locales
+GUIA_RAPIDA_MMH3X2.md
+NOVIDADES_RES4LYF.md
+ltxv25_2loras_to_minimax_h3_refine.json
+ltxv25_2loras_to_minimax_h3_refine_ui.json
+minimax_h3_to_ltxv25_2loras_refine.json
+minimax_h3_to_ltxv25_2loras_refine_ui.json
+utility_relayvsr_video_x2-x4_upscale.json
+# Herramientas internas de desarrollo / agentes (solo local)
+REVISION.md
+CLAUDE.md
+.claude/
+bench_comfyui.py
