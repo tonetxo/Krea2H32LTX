@@ -34,7 +34,7 @@ const CONFIG = {
     DECODE_AUD_1: "21",
     CREATE_VID_1: "22",
     SAVE_VID_1: "23",
-    LAST_48: "25",
+    TAIL_FRAMES: "25",
     LAST_FRAME: "26",
     SAVE_LAST_FRAME: "28",
     SAVE_REF_GRID: "29",
@@ -53,7 +53,7 @@ const CONFIG = {
     SAVE_VID_FINAL: "43",
     PROMPT_1: "50",
     OLLAMA_CONN: "51",
-    SCALE_2S: "54",
+    SCALE_TAIL: "54",
     OLLAMA_CHAT_2: "55",
     PROMPT_2: "58",
     BLEND: "66",
@@ -159,7 +159,7 @@ non_diegetic_music: <1-3 sentences: instrumentation, tempo, rhythm, dynamic chan
 RULES:
 1. Maintain strict continuity of character identity, clothing, environment, lighting, and camera perspective from Segment 1. If Segment 1 references <Picture 2> (or <Picture 3>) for character/facial identity, keep those exact <Picture N> references in Segment 2.
 2. Do NOT restart or re-describe the initial state of Segment 1. Clearly describe the subsequent action, movement, or posture change that takes place right after the conclusion of Segment 1, giving absolute priority to the director's Segment 2 instruction.
-3. Include natural camera movement and auditory progression ('overall_soundscape:' and 'non_diegetic_music:').
+3. Match the terminal camera trajectory and velocity before easing into any new move. Include auditory progression ('overall_soundscape:' and 'non_diegetic_music:').
 4. The user may write in any language; you must ALWAYS respond in English with ONLY the enhanced continuation prompt, no explanations or prefaces.` }
     },
     vision: {
@@ -208,7 +208,7 @@ RULES:
 RULES:
 1. Maintain strict visual continuity (subject identity, appearance, clothing, environment, lighting, and soundscape) from Segment 1.
 2. Seamlessly transition the action from the end of Segment 1 toward the new pose, location, or state indicated in the reference image(s) (<Picture 2>, etc.) and the director's instruction.
-3. DIRECTION PRIORITY: The director's command for Segment 2 takes absolute priority over visual inertia. The user may write in Spanish or any language; translate and execute their instruction immediately.
+3. Maintain the incoming direction, screen position and speed of both camera and subject. Ease into the requested action from that state. Translate the instruction into English.
 4. Include 'overall_soundscape:' and 'non_diegetic_music:' at the end. Output ONLY the final continuation prompt in English with no explanations, prefaces, or conversational filler.` },
       G: { name: "Continuación Seg 2 desde Img 1 base (Slot 1 + refs)", prompt: `You are an expert prompt writer for the MiniMax H3 2-segment continuation pipeline. You are generating the prompt for Segment 2 using the visual reference image(s) from Segment 1 (Slot 1 base scene + any identity reference images such as Slot 2 as <Picture 2>), combined with:
 1. The prompt/action that already occurred in Segment 1.
@@ -217,7 +217,7 @@ RULES:
 RULES:
 1. VISUAL & IDENTITY CONTINUITY: Keep the exact character identity, facial features, textures, lighting, and environment established in Segment 1. In Segment 2, <Picture 1> is the final frame of Segment 1, and any additional identity reference image (such as Slot 2) remains <Picture 2>. If Segment 1 referenced <Picture 2> for facial/subject identity, explicitly reference <Picture 2> for that same identity in Segment 2.
 2. DYNAMIC TRANSITION (NO RESTART): Do NOT restart or re-describe the initial beginning of Segment 1. Assume the action of Segment 1 is already underway/completed, and describe the immediate evolution or posture/action change commanded by the director for Segment 2.
-3. DIRECTION OVER INERTIA: The director's instruction for Segment 2 (whether written in Spanish or English) takes ABSOLUTE PRECEDENCE. Execute the requested posture, movement, or intensity change immediately and naturally.
+3. Continue the incoming framing, perspective and motion. Let changes of posture and camera direction develop smoothly from that trajectory. Translate the instruction into English.
 4. Include 'overall_soundscape:' and 'non_diegetic_music:' sections at the end. Output ONLY the final continuation prompt in English, with no preamble, quotes, or commentary.` }
     }
   }
@@ -554,7 +554,8 @@ const FACEREFINE_DEFAULTS = {
   feather: 16,
   cropFactor: null,
   select: "largest_face",
-  postproc: false
+  postproc: false,
+  adaptiveDenoise: false
 };
 function loadFaceRefine(){
   try { return Object.assign({}, FACEREFINE_DEFAULTS, JSON.parse(localStorage.getItem(FACEREFINE_KEY) || "{}")); }
@@ -572,6 +573,7 @@ function getFaceRefineState(){
     cropFactor: ($("faceRefineCropSlider")?.dataset.explicit === "1") ? parseFloat($("faceRefineCropSlider").value) : null,
     select: $("faceRefineSelectMode")?.value || "largest_face",
     postproc: $("faceRefinePostprocToggle")?.checked ?? false,
+    adaptiveDenoise: $("faceRefineAdaptiveToggle")?.checked ?? false,
     refFace1: uploadedRefFace1 || localRefFace1 || null,
     refFace2: uploadedRefFace2 || localRefFace2 || null
   };
@@ -624,6 +626,9 @@ function setFaceRefineUI(s){
   }
   if($("faceRefinePostprocToggle")){
     $("faceRefinePostprocToggle").checked = !!s.postproc;
+  }
+  if($("faceRefineAdaptiveToggle")){
+    $("faceRefineAdaptiveToggle").checked = !!s.adaptiveDenoise;
   }
 }
 const _faceRefineState = loadFaceRefine();
@@ -997,6 +1002,12 @@ function attachAttentionOptimizerListeners(){
     saveFaceRefine(s);
     scheduleSaveSettings();
   });
+  $("faceRefineAdaptiveToggle")?.addEventListener("change", (e) => {
+    const s = getFaceRefineState();
+    s.adaptiveDenoise = e.target.checked;
+    saveFaceRefine(s);
+    scheduleSaveSettings();
+  });
 
   // --- CARAS DE REFERENCIA PARA FACE REFINE ---
   function handleRefFaceFile(f, slotIndex){
@@ -1161,7 +1172,7 @@ CONFIG.variantMeta = function(seedValue, timeText){
   const f1 = calcFramesForDuration(dur1);
   const f2 = calcFramesForDuration(dur2);
   const tail1 = getSeg1TrimTail(f1);
-  const fTotal = (f1 - 1 - tail1) + f2;
+  const fTotal = (f1 - sharedFrames() - tail1) + f2;
   const mp = $("mpSlider")?.value || "0.70";
   const steps = $("stepsSlider")?.value || "20";
   const sampler = $("samplerName")?.value || "res_multistep";
@@ -1199,11 +1210,12 @@ CONFIG.variantMeta = function(seedValue, timeText){
     ["Crossfade Audio", audioCfOn ? `${audioCfSec}s (${$("audioCrossfadeCurve")?.value || 'equal_power'})` : "desactivado"],
     ["Duración Seg 1", `${dur1.toFixed(1)}s (${f1}f${tail1 ? `, −${tail1}f final` : ""})`],
     ["Duración Seg 2", `${dur2.toFixed(1)}s (${f2}f)`],
+    ["Anclaje de cámara", motionFrames() === 39 ? "Continuidad H3 · 39f" : (motionFrames() === 5 ? "5 fotogramas" : "1 fotograma")],
     ["Duración Total", `${(fTotal / 24).toFixed(1)}s (${fTotal}f)`],
     ["Resolución", `${w}×${h} (${mp} MP)`],
     ["A/R", getFriendlyRatio(parseInt(w, 10), parseInt(h, 10))],
     ["Pasos (Steps)", steps],
-    ["Denoise Seg 2", $("denoiseSlider2")?.value || "1.00"],
+    ["Denoise Seg 2", motionFrames() === 39 ? "1,00 con tramo protegido" : $("denoiseSlider2")?.value || "1.00"],
     ["Sampler", sampler],
     ["Scheduler", scheduler],
     ["LoRAs", lorasActive.length ? lorasActive.join(", ") : "ninguno"],
@@ -1214,7 +1226,7 @@ CONFIG.variantMeta = function(seedValue, timeText){
     (() => { const s = getSpectrumState(); return ["Spectrum", s.enabled ? `on · bw ${s.blend.toFixed(2)} · fw ${s.flex.toFixed(2)} · wu ${s.warmup}${s.bootstrapFirstForecast ? ' · boot' : ''} · ${s.historyStorage}` : "off"]; })(),
     IS_BLOCKATT ? ["Optimizador", getAttentionOptimizerState().mode] : null,
     (() => { const s = getLatentRefineState(); return ["Refinado latente", s.enabled ? `${s.scale.toFixed(2)}x ${s.net === "2d" ? `2D nitidez ${s.sharpness}` : "3D"} · denoise ${s.denoise.toFixed(2)} · ${s.steps} pasos${s.unet ? ` · ${s.unet.split("/").pop()}${s.lora ? ` + ${s.lora.split("/").pop()} (${s.loraStrength.toFixed(2)})` : ""}` : ""}` : "desactivado"]; })(),
-    ["Empalme vídeo", $("blendToggle")?.checked ? `${$("blendFrames")?.value || 4}f · fuerza ${$("blendStrength")?.value || 0.35} · ${$("blendMode")?.value || "transition_only"}` : "desactivado"],
+    ["Suavizado adicional", $("blendToggle")?.checked ? `${$("blendFrames")?.value || 4}f · fuerza ${$("blendStrength")?.value || 0.25} · ${motionFrames() === 39 ? "VideoConcat" : $("blendMode")?.value || "transition_only"}` : "desactivado"],
     (() => {
       const rifeOn = $("rifeToggle")?.checked;
       if(!rifeOn) return ["Interpolación", "desactivada"];
@@ -1494,7 +1506,7 @@ CONFIG.onNodeExecuting = function(data){
     if(tFin) tFin.textContent = "Ollama: procesando continuidad...";
   } else if(node === String(N.REF2V_SEG2) || node === "30" || node === String(N.INJECT_LATENT) || node === "68" || node === String(N.ADD_GUIDE) || node === "70" || node === "32"){
     currentActiveSamplerSlot = 2;
-    log("🔗 Inicializando Segmento 2 (anclando último frame)...", "l-busy");
+    log("🔗 Preparando la continuidad del segmento 2…", "l-busy");
     const t2 = $("previewStepTextSeg2");
     if(t2) t2.textContent = "Seg 2: Inicializando...";
   } else if(node === String(N.SAMPLE_2) || node === "35"){
@@ -2132,7 +2144,9 @@ function applyWorkflow(workflow){
     $("prompt").value = workflow["50"].inputs.value;
   }
   if(workflow["58"]?.inputs?.value && $("prompt2")){
-    $("prompt2").value = workflow["58"].inputs.value;
+    const text = workflow["58"].inputs.value;
+    const cue = workflow.join_base ? NATIVE_CUE : CAMERA_CUE;
+    $("prompt2").value = workflow.join_base || workflow["26_motion"] ? text.replace(cue + " ", "").replace(" " + cue, "") : text;
   }
 
   // 2. Modo Segmento 2 (Ollama vs Directo)
@@ -2156,6 +2170,7 @@ function applyWorkflow(workflow){
     $("durationSlider2").value = workflow["12"].inputs.value;
   }
   if($("seg1TrimTail")){
+    if(workflow[N.SAMPLE_2]) $("motionFrames").value = workflow.join_base ? "39" : (workflow["26_motion"] ? "5" : "1");
     const lastIdx = parseInt(workflow[N.LAST_FRAME]?.inputs?.indexes ?? "-1", 10);
     const tail = Number.isFinite(lastIdx) && lastIdx < 0 ? -1 - lastIdx : 0;
     $("seg1TrimTail").value = tail;
@@ -2312,8 +2327,18 @@ function applyWorkflow(workflow){
     $("rtxScale").value = String(sc);
   }
   updateRtxEngineUI();
-  const vtbNode = findByClass("VideoTemporalBlend");
-  if($("blendToggle")) $("blendToggle").checked = !!vtbNode;
+  const audioJoin = workflow["195_concat_direct_audio"] || workflow[N.AUDIO_CONCAT];
+  if(audioJoin && $("audioCrossfadeToggle")){
+    $("audioCrossfadeToggle").checked = audioJoin.class_type === "AudioCrossFadeConcat";
+    if(audioJoin.inputs.fade_curve) $("audioCrossfadeCurve").value = audioJoin.inputs.fade_curve;
+    if(audioJoin.inputs.crossfade_sec > 0){
+      $("audioCrossfadeSlider").value = audioJoin.inputs.crossfade_sec;
+      $("audioCrossfadeVal").textContent = Number($("audioCrossfadeSlider").value).toFixed(2) + "s";
+    }
+  }
+  const seam = workflow[N.IMAGE_BATCH]?.class_type === "VideoCrossFadeTransition" ? workflow[N.IMAGE_BATCH].inputs : null;
+  const vtbNode = seam ? {inputs: {blend_strength: seam.seam_smooth_strength, blend_frames: seam.seam_smooth_frames, mode: "transition_only"}} : findByClass("VideoTemporalBlend");
+  if($("blendToggle")) $("blendToggle").checked = seam ? seam.seam_smooth_strength > 0 : !!vtbNode;
   if(vtbNode && vtbNode.inputs){
     if(typeof vtbNode.inputs.blend_strength === "number" && $("blendStrength")){
       $("blendStrength").value = vtbNode.inputs.blend_strength;
@@ -2899,6 +2924,7 @@ function saveSettings(){
     filenamePrefix: $("filenamePrefix")?.value || "video/MiniMax_H3",
     steps: $("stepsSlider")?.value || "20",
     denoise2: $("denoiseSlider2")?.value || "1.00",
+    motionFrames: motionFrames(),
     seg1TrimTail: $("seg1TrimTail")?.value || "0",
     sampler: $("samplerName")?.value || "res_multistep",
     scheduler: $("schedulerName")?.value || "simple",
@@ -2915,8 +2941,9 @@ function saveSettings(){
     h3ShiftAudio: $("h3ShiftAudio")?.value || "3.0",
     spectrum: getSpectrumState(),
     blendToggle: $("blendToggle") ? $("blendToggle").checked : true,
-    blendStrength: $("blendStrength")?.value || "0.35",
+    blendStrength: $("blendStrength")?.value || "0.25",
     blendFrames: $("blendFrames")?.value || "4",
+    blendMode: $("blendMode")?.value || "transition_only",
     rtxToggle: $("rtxToggle") ? $("rtxToggle").checked : true,
     rtxEngine: $("rtxEngine")?.value || "rtx",
     rtxQuality: $("rtxQuality")?.value || "HIGHBITRATE_ULTRA",
@@ -3020,10 +3047,12 @@ function restoreSettings(){
       $("denoiseSlider2").value = s.denoise2;
       if($("denoiseVal2")) $("denoiseVal2").textContent = parseFloat(s.denoise2).toFixed(2);
     }
+    if(s.motionFrames !== undefined) $("motionFrames").value = String(s.motionFrames);
     if(s.seg1TrimTail !== undefined && $("seg1TrimTail")){
       $("seg1TrimTail").value = s.seg1TrimTail;
       if($("seg1TrimTailVal")) $("seg1TrimTailVal").textContent = `${s.seg1TrimTail}f`;
     }
+    updateDurationFrames();
     if(s.sampler !== undefined && $("samplerName")) $("samplerName").value = s.sampler;
     if(s.scheduler !== undefined && $("schedulerName")) $("schedulerName").value = s.scheduler;
 
@@ -3165,7 +3194,7 @@ async function restoreSavedMedia(){
 
 function attachAutoSaveListeners(){
   const baseIds = [
-    "prompt", "prompt2", "seg2EnhanceStyle", "seg2PromptMode", "seg2OllamaModel", "durationSlider1", "durationSlider2", "aspectRatioSelect", "mpSlider", "stepsSlider", "denoiseSlider2", "seg1TrimTail",
+    "prompt", "prompt2", "seg2EnhanceStyle", "seg2PromptMode", "seg2OllamaModel", "durationSlider1", "durationSlider2", "aspectRatioSelect", "mpSlider", "stepsSlider", "denoiseSlider2", "seg1TrimTail", "motionFrames",
     "seedVal", "batchSize", "filenamePrefix", "samplerName", "schedulerName",
     "unetModel", "clipModel", "vaeModel", "attentionBackend", "h3VideoBudget", "h3ShiftVideo", "h3ShiftAudio",
     "blendToggle", "blendStrength", "blendFrames", "blendMode",
@@ -3189,6 +3218,55 @@ function attachAutoSaveListeners(){
       el.addEventListener("input", scheduleSaveSettings);
       el.addEventListener("change", scheduleSaveSettings);
     }
+  });
+
+  $("unetModel")?.addEventListener("change", (e) => {
+    const turboSteps = detectH3TurboLoraSteps(typeof loras !== "undefined" ? loras : []);
+    const p = h3ModelPreset(e.target.value, turboSteps);
+    let disabledTurbo = false;
+    if(p.builtinTurbo && typeof loras !== "undefined" && Array.isArray(loras)){
+      for(const l of loras){
+        if(l && l.on && l.lora && H3_TURBO_LORA_RE.test(l.lora.split("/").pop())){
+          l.on = false;
+          disabledTurbo = true;
+        }
+      }
+      if(disabledTurbo){ renderLoras(); saveLoraState(); }
+    }
+    if($("samplerName") && Array.from($("samplerName").options).some(o => o.value === p.sampler)){
+      $("samplerName").value = p.sampler;
+    }
+    if($("schedulerName") && Array.from($("schedulerName").options).some(o => o.value === p.scheduler)){
+      $("schedulerName").value = p.scheduler;
+    }
+    if($("stepsSlider")){
+      $("stepsSlider").value = p.steps;
+      if($("stepsVal")) $("stepsVal").textContent = p.steps;
+    }
+    if($("h3ShiftVideo")){
+      $("h3ShiftVideo").value = p.shiftVideo;
+      if($("h3ShiftVideoVal")) $("h3ShiftVideoVal").textContent = p.shiftVideo.toFixed(1);
+    }
+    if($("h3ShiftAudio")){
+      $("h3ShiftAudio").value = p.shiftAudio;
+      if($("h3ShiftAudioVal")) $("h3ShiftAudioVal").textContent = p.shiftAudio.toFixed(1);
+    }
+    if($("attentionBackend")) $("attentionBackend").value = p.attnBackend;
+    saveAttentionBackend({ backend: p.attnBackend });
+    if(IS_BLOCKATT){
+      if(p.optimizer === "vsa"){
+        setAttentionOptimizerUI("none");
+        saveAttentionOptimizer({ mode: "none" });
+      } else {
+        setAttentionOptimizerUI("h3-optimizations");
+        saveAttentionOptimizer({ mode: "h3-optimizations" });
+      }
+    }
+    const sol = getSolH3State();
+    if(sol.enabled){ sol.enabled = false; setSolH3UI(sol); saveSolH3(sol); }
+    scheduleSaveSettings();
+    const optLbl = p.optimizer === "vsa" ? `VSA auto ${p.vsaKeep}%` : "H3-Optimizations";
+    log(`⚙️ Preset ${p.label}: ${p.sampler} / ${p.scheduler}, ${p.steps} pasos, shift ${p.shiftVideo}/${p.shiftAudio}, ${optLbl}${disabledTurbo ? " (LoRA turbo desactivada)" : ""}`, "l-info");
   });
 
   function updateBlendControlsVisibility(){
@@ -3710,17 +3788,171 @@ function calcFramesForDuration(dur){
 // Frames finales del Seg 1 que se descartan (la frenada de H3 al acabar el clip).
 // Se deja al menos la mitad del Seg 1 para no quedarse sin vídeo con duraciones cortas.
 function getSeg1TrimTail(framesSeg1, j){
+  if(motionFrames(j) === 39) return 0;
   const raw = parseInt((j ? j.seg1TrimTail : $("seg1TrimTail")?.value) || "0", 10) || 0;
   return Math.max(0, Math.min(raw, Math.floor(framesSeg1 / 2)));
 }
 
+const CAMERA_CUE = "Continue the incoming camera direction and speed through the opening frames. Ease gradually into any new camera move without a cut or sudden reversal.";
+
+function motionFrames(j){
+  const value = Number(j?.motionFrames ?? $("motionFrames")?.value);
+  return [1, 5, 39].includes(value) ? value : 1;
+}
+
+function sharedFrames(j){
+  return Math.min(5, motionFrames(j));
+}
+
+// En continuación desde fichero, el escalado del empalme depende del Seg 2
+// y no puede alimentar la guía. Cada rama conserva su propia fuente.
+function anchorMotion(g, tail, count){
+  if(count === 1 || !g[N.ADD_GUIDE] || !g["64"]) return;
+  const sequence = source => {
+    const id = source + "_motion";
+    g[id] ??= {
+      class_type: "GetImagesFromBatchIndexed",
+      inputs: { images: g[source].inputs.images,
+        indexes: Array.from({length: count}, (_, i) => i - count - tail).join(", ") },
+      _meta: { title: "Movimiento final del Seg 1" }
+    };
+    return [id, 0];
+  };
+  for(const node of Object.values(g)){
+    if(node.class_type !== "MiniMaxH3AddGuide") continue;
+    const source = node.inputs.image?.[0];
+    if(source === N.LAST_FRAME || source === N.LR_LAST_1){
+      node.inputs.image = sequence(source);
+    }
+  }
+  const insert = g["64"].inputs;
+  insert.images_to_insert = sequence(insert.images_to_insert[0]);
+  insert.indexes = Array.from({length: count}, (_, i) => i).join(", ");
+  // La primera referencia debe coincidir con el inicio de la secuencia.
+  g["26_start"] = { class_type: "GetImagesFromBatchIndexed",
+    inputs: { images: sequence(N.LAST_FRAME), indexes: "0" },
+    _meta: { title: "Inicio del Seg 2" } };
+  g[N.REF2V_SEG2].inputs["ref_images.ref_image_0"] = ["26_start", 0];
+  applyCameraCue(g, CAMERA_CUE);
+}
+
+const NATIVE_CUE = "One continuous shot. The opening 1.625 seconds are already in motion. Keep the same framing, lens, lighting, subject poses and screen-space velocity as the preceding footage. Carry that trajectory forward before gradually easing into any new camera move. No cut, re-establishing shot, sudden reversal or restart.";
+
+// En H3, 39 fotogramas coinciden con 12 posiciones de vídeo y 65 de audio.
+// El comienzo del segundo muestreo contiene el final real del primero.
+// Se generan 34 fotogramas internos extra para dejar solo 5 de solape efectivo.
+function nativeJoin(g, frames2, strength, radius){
+  const total = frames2 + 34;
+  const videoSteps = (total - 5) / 17 * 5 + 2;
+  const audioSteps = Math.round(total * 40 / 24);
+  const add = (id, class_type, inputs) => {
+    g[id] = {class_type, inputs};
+    return [id, 0];
+  };
+  const maskPart = (id, batch_size, color) =>
+    add(id, "EmptyImage", {width: 1, height: 1, batch_size, color});
+  const maskImages = add("join_masks", "ImageBatchMulti", {inputcount: 2,
+    image_1: maskPart("join_hold", 12, 0), image_2: maskPart("join_generate", videoSteps - 12, 16777215)});
+  const videoMask = add("join_video_mask", "ImageToMask", {image: maskImages, channel: "red"});
+  const audioMask = add("join_audio_mask", "MaskComposite", {
+    destination: add("join_audio_all", "SolidMask", {width: audioSteps, height: 2, value: 1}),
+    source: add("join_audio_hold", "SolidMask", {width: 65, height: 2, value: 1}),
+    x: 0, y: 0, operation: "subtract"
+  });
+  const protect = (id, source, target, dim, keep, length, mask) => {
+    const samples1 = add(id + "_tail", "LatentCut", {samples: source, dim, index: -keep, amount: keep});
+    const samples2 = add(id + "_new", "LatentCut", {samples: target, dim, index: keep, amount: length - keep});
+    const samples = add(id + "_concat", "LatentConcat", {samples1, samples2, dim});
+    return add(id, "SetLatentNoiseMask", {samples, mask});
+  };
+  // Un Seg 1 recuperado de disco ya no tiene latentes. Volver a codificar
+  // solo el tramo compartido, al tamaño de cada pase y sin depender del Seg 2.
+  const loaded = !g[N.SAMPLE_1];
+  if(loaded){
+    add("join_source_audio", "VAEEncodeAudio", {audio: ["101_get_seg1_components", 1], vae: [N.VAE_AUD, 0]});
+  }
+  const stage = (id, previous, target, sample, guider) => {
+    let video, audio;
+    if(loaded){
+      const size = g[target[0]].inputs;
+      const pixels = add(id + "_size", "ImageScale", {
+        image: [N.TAIL_FRAMES, 0], width: size["mode.width"] ?? size.width, height: size["mode.height"] ?? size.height,
+        upscale_method: "lanczos", crop: "center"
+      });
+      video = add(id + "_encoded", "VAEEncode", {pixels, vae: [N.VAE_VID, 0]});
+      audio = ["join_source_audio", 0];
+    } else {
+      video = add(id + "_a", "LTXVSeparateAVLatent", {av_latent: [previous, 0]});
+      audio = [video[0], 1];
+    }
+    const b = add(id + "_b", "LTXVSeparateAVLatent", {av_latent: target});
+    const video_latent = protect(id + "_video", video, b, "t", 12, videoSteps, videoMask);
+    const audio_latent = protect(id + "_audio", audio, [b[0], 1], "x", 65, audioSteps, audioMask);
+    g[sample].inputs.latent_image = add(id, "LTXVConcatAVLatent", {video_latent, audio_latent});
+    g[guider].inputs.conditioning = [N.REF2V_SEG2, 0];
+  };
+  g["13_seg2"].inputs.expression += " + 34";
+  const ref = g[N.REF2V_SEG2].inputs;
+  if(ref["ref_videos.ref_video_0"]?.[0] === N.SCALE_TAIL) delete ref["ref_videos.ref_video_0"];
+  delete ref["ref_video_audios.ref_video_audio_0"];
+  g[N.SCHEDULER_2].inputs.denoise = 1;
+  stage("join_base", N.SAMPLE_1, [N.REF2V_SEG2, 1], N.SAMPLE_2, N.GUIDER_2);
+  if(g[N.LR_SAMPLE_2]) stage("join_refine", N.LR_SAMPLE_1, [N.LR_UP_2, 0], N.LR_SAMPLE_2, N.LR_GUIDER_2);
+  const raw = g["64"].inputs.original_images;
+  const prev = g["61"].inputs.images;
+  add(N.IMAGE_BATCH, "VideoCrossFadeTransition", {video_a: prev, video_b: raw,
+    transition_frames: 39, blend_mode: "crossfade", include_overlap: false,
+    seam_smooth_strength: strength, seam_smooth_frames: radius});
+  // Las salidas individuales conservan su duración y el audio se recorta en el mismo instante.
+  const indexes = Array.from({length: frames2}, (_, i) => i + 34).join(", ");
+  const visible = add("64", "GetImagesFromBatchIndexed", {images: raw, indexes});
+  if(g[N.CREATE_VID_2]) g[N.CREATE_VID_2].inputs.images = visible;
+  g["37_full"] = g[N.DECODE_AUD_2];
+  add(N.DECODE_AUD_2, "TrimAudioDuration", {audio: ["37_full", 0], start_index: 34 / 24, duration: frames2 / 24});
+  // Las dos pistas comparten las mismas muestras de origen. La suma lineal evita subir el volumen.
+  if(g[N.AUDIO_CONCAT]?.class_type === "AudioCrossFadeConcat") g[N.AUDIO_CONCAT].inputs.fade_curve = "linear";
+  for(const id of [N.INJECT_LATENT, N.ADD_GUIDE, "70_ref", N.BLEND, "61"]) delete g[id];
+  applyCameraCue(g, NATIVE_CUE);
+}
+
+function applyCameraCue(g, cue){
+  const chat = g[N.OLLAMA_CHAT_2]?.inputs;
+  const prompt = g[N.PROMPT_2]?.inputs;
+  if(chat) chat.system += "\n" + cue;
+  else if(prompt && !prompt.value.includes(cue)){
+    const shot = /\[Shot 1\]/i;
+    prompt.value = shot.test(prompt.value) ? prompt.value.replace(shot, "$& " + cue) : cue + " " + prompt.value;
+  }
+}
+
+function updateCameraWarning(){
+  const hint = $("cameraWarning");
+  if(!hint) return;
+  const first = $("prompt")?.value || "";
+  const second = $("prompt2")?.value || "";
+  const stops = /(?:camera|lens|cámara|objetivo)[^.\n]{0,180}(?:stops?\b|halt(?:s)?\b|se detiene|se para\b|queda fija)/i.test(first);
+  const restarts = /(?:camera|lens|cámara|objetivo)[^.\n]{0,75}\b(?:from|desde)\b/i.test(second);
+  hint.hidden = !(stops && restarts);
+  hint.textContent = hint.hidden ? "" : "Revisa la cámara. El primer texto indica una parada y el segundo fija un punto de partida. Para un plano seguido, describe el movimiento desde el encuadre final sin volver a una posición anterior.";
+}
+
 function updateDurationFrames(){
+  updateCameraWarning();
   const dur1 = parseFloat($("durationSlider1")?.value || "15.0");
   const dur2 = parseFloat($("durationSlider2")?.value || "15.0");
   const frames1 = calcFramesForDuration(dur1);
   const frames2 = calcFramesForDuration(dur2);
   const tail = getSeg1TrimTail(frames1);
-  const totalFrames = (frames1 - 1 - tail) + frames2;
+  const native = motionFrames() === 39;
+  for(const id of ["denoiseSlider2", "seg1TrimTail", "blendMode"]){
+    const row = $(id)?.closest(".row");
+    if(row) row.style.display = native ? "none" : "";
+  }
+  if($("denoiseHint")) $("denoiseHint").hidden = native;
+  if($("joinHint")) $("joinHint").textContent = native
+    ? "H3 conserva 39 fotogramas y su audio en ambos pases. VideoConcat une el tramo común una sola vez. Se añaden 34 fotogramas internos al muestreo del Seg 2."
+    : "Tras el recorte, el Seg 2 comienza con la guía del Seg 1. Los fotogramas compartidos se cuentan una sola vez.";
+  const totalFrames = (frames1 - sharedFrames() - tail) + frames2;
   const totalSecs = (totalFrames / 24).toFixed(1);
 
   if($("durHint1")) $("durHint1").textContent = `(${dur1.toFixed(1)}s → ${frames1}f)`;
@@ -3729,7 +3961,7 @@ function updateDurationFrames(){
   if($("durationVal2")) $("durationVal2").textContent = `${dur2.toFixed(1)}s`;
   if($("totalFramesHint")){
     const cut = tail ? ` − ${tail}f recortados` : "";
-    $("totalFramesHint").textContent = `Total: Seg 1 (${frames1}f${cut}) + Seg 2 (${frames2}f) = ${totalFrames} frames (~${totalSecs}s a 24fps)`;
+    $("totalFramesHint").textContent = `Total: Seg 1 (${frames1}f${cut}) + Seg 2 (${frames2}f) − ${sharedFrames()}f compartidos = ${totalFrames} frames (~${totalSecs}s a 24fps)`;
   }
 }
 
@@ -3895,8 +4127,10 @@ function buildGraph(j){
     });
     const refMapNote = `\n\nACTIVE REFERENCE IMAGES IN SEGMENT 2:\n${refMapLines.join("\n")}`;
 
-    // El system prompt base del nodo 55 vive en el workflow JSON; aquí solo se añade el mapa dinámico de refs.
-    if(g[N.OLLAMA_CHAT_2]?.inputs) g[N.OLLAMA_CHAT_2].inputs.system += refMapNote;
+    // Las imágenes reales tienen prioridad sobre la posición prevista en el texto.
+    if(g["59"]) g["59"].inputs.delimiter = "\n\nDIRECTOR INSTRUCTION FOR SEGMENT 2 (continue from the actual final frames):\n";
+    if(g[N.OLLAMA_CHAT_2]?.inputs) g[N.OLLAMA_CHAT_2].inputs.system =
+      "Write only the English MiniMax H3 continuation prompt. The supplied frames are in chronological order. Infer camera direction, speed, lens, parallax, framing and subject motion from them. The final frames override any conflicting starting position in the text. Preserve the director's intended action, translating it if necessary, but approach it from the actual pose and trajectory. Never replay the approach or reset the viewpoint. Preserve identity references and include overall_soundscape: and non_diegetic_music: with continuous ambience." + refMapNote;
 
     // Inyectar nodo nativo SaveText para capturar y devolver el prompt final generado por Ollama
     g["99_savetext_prompt2"] = {
@@ -3938,19 +4172,26 @@ function buildGraph(j){
 
   // Cálculo dinámico exacto de frames para corte y empalme
   const framesSeg1 = calcFramesForDuration(dur1);
-  // Con recorte, el "último frame" del Seg 1 (guide, frame 0 del Seg 2 y empalme) pasa a ser
-  // el frame -1-tail, y los 2s inyectados/ref terminan en él.
+  // La guía termina en el último fotograma útil. El Seg 2 aporta el tramo compartido.
   const seg1Tail = getSeg1TrimTail(framesSeg1, j);
-  const seg1Cut = framesSeg1 - seg1Tail;
+  const overlap = sharedFrames(j);
+  const seg2StartFrame = framesSeg1 - seg1Tail - overlap;
   if(g["61"]?.inputs){
-    g["61"].inputs.indexes = Array.from({ length: seg1Cut - 1 }, (_, i) => i).join(", ");
+    g["61"].inputs.indexes = Array.from({ length: seg2StartFrame }, (_, i) => i).join(", ");
   }
   if(g["65"]?.inputs){
     g["65"].inputs.start_index = 0.0;
-    g["65"].inputs.duration = parseFloat(((seg1Cut - 1) / 24).toFixed(4));
+    g["65"].inputs.duration = parseFloat((seg2StartFrame / 24).toFixed(4));
   }
   if(g["25"]?.inputs){
-    g["25"].inputs.indexes = Array.from({ length: 48 }, (_, i) => i - 48 - seg1Tail).join(", ");
+    // H3 trunca una referencia de 48f a los primeros 39f. Elegir los últimos
+    // 39 desde el principio para no perder la trayectoria junto al corte.
+    const refFrames = [39, 22, 5].find(n => n <= framesSeg1 - seg1Tail);
+    if(g["57"]?.inputs){
+      const n = Math.min(12, refFrames);
+      g["57"].inputs.indexes = Array.from({length: n}, (_, i) => Math.round(i * (refFrames - 1) / (n - 1))).join(", ");
+    }
+    g["25"].inputs.indexes = Array.from({ length: refFrames }, (_, i) => i - refFrames - seg1Tail).join(", ");
   }
   if(g[N.LAST_FRAME]?.inputs) g[N.LAST_FRAME].inputs.indexes = String(-1 - seg1Tail);
 
@@ -4531,7 +4772,7 @@ function buildGraph(j){
         av_latent: [N.FACE_INJECT, 0],
         transform: [N.FACE_CROP, 1],
         denoise_multiplier_small_face: 1.0,
-        denoise_multiplier_large_face: 1.0,
+        denoise_multiplier_large_face: frState?.adaptiveDenoise ? 0.45 : 1.0,
         scale_mode: "absolute_px",
         face_px_small: 30.0,
         face_px_large: 120.0,
@@ -4717,7 +4958,7 @@ function buildGraph(j){
           av_latent: [N.FACE_INJECT_2, 0],
           transform: [N.FACE_CROP_2, 1],
           denoise_multiplier_small_face: 1.0,
-          denoise_multiplier_large_face: 1.0,
+          denoise_multiplier_large_face: frState?.adaptiveDenoise ? 0.45 : 1.0,
           scale_mode: "absolute_px",
           face_px_small: 30.0,
           face_px_large: 120.0,
@@ -4973,17 +5214,15 @@ function buildGraph(j){
   }
 
   // 12. Enrutamiento y Crossfade de Audio
-  const audioCrossfadeOn = $("audioCrossfadeToggle") ? $("audioCrossfadeToggle").checked : true;
-  const cfSec = parseFloat($("audioCrossfadeSlider")?.value || "0.40");
-  const cfCurve = $("audioCrossfadeCurve")?.value || "equal_power";
-  // El audio IA de Seg 1 dura lo mismo que su vídeo: tras el corte (último frame, que
-  // Seg 2 repite como frame 0) solo queda 1 frame de cola. Un fundido más largo
-  // adelantaría el audio de Seg 2 respecto a su imagen.
-  const cfIaSec = Math.min(cfSec, 1 / 24);
+  const audioCrossfadeOn = j?.audioCrossfadeToggle ?? $("audioCrossfadeToggle")?.checked ?? true;
+  const cfSec = parseFloat(j?.audioCrossfadeSlider ?? $("audioCrossfadeSlider")?.value ?? "0.40");
+  const cfCurve = j?.audioCrossfadeCurve || $("audioCrossfadeCurve")?.value || "equal_power";
+  // El fundido solo puede ocupar el tiempo compartido por los dos segmentos.
+  const cfIaSec = Math.min(cfSec, overlap / 24);
 
   // Ajuste en el corte de Seg 1 y fundido de audio generado por IA (nodos 65, 37 y 41)
   if(g["65"]?.inputs){
-    const seg1BaseDur = parseFloat(((seg1Cut - 1) / 24).toFixed(4));
+    const seg1BaseDur = parseFloat((seg2StartFrame / 24).toFixed(4));
     g["65"].inputs.start_index = 0.0;
     if(audioCrossfadeOn && cfSec > 0){
       g["65"].inputs.duration = parseFloat((seg1BaseDur + cfIaSec).toFixed(4));
@@ -5031,7 +5270,7 @@ function buildGraph(j){
   };
   const a1 = audioPath(aSlots[1]);
   const a2 = audioPath(aSlots[2]);
-  const totalDurExact = parseFloat((((seg1Cut - 1) + calcFramesForDuration(dur2)) / 24).toFixed(4));
+  const totalDurExact = parseFloat(((seg2StartFrame + calcFramesForDuration(dur2)) / 24).toFixed(4));
 
   if(audioMode !== "none" && (a1 || a2)){
     if(a1){
@@ -5131,7 +5370,7 @@ function buildGraph(j){
           _meta: { title: "Híbrido: IA Seg 2 recortada" }
         };
         // Seg 2 usa Audio 2 desde el inicio o, si no hay, la continuación de Audio 1 en la línea de tiempo global.
-        const seg2Start = a2 ? 0.0 : parseFloat(((seg1Cut - 1) / 24).toFixed(4));
+        const seg2Start = a2 ? 0.0 : parseFloat((seg2StartFrame / 24).toFixed(4));
         g[N.CREATE_VID_2].inputs.audio = mixUser("199_seg2", "199_ia_trim_seg2", a2 ? "191_load_audio2" : "190_load_audio1", seg2Start, seg2Dur, "Seg 2");
       }
       // Final: concat IA (41, ya con crossfade IA) + pista usuario global (192)
@@ -5203,7 +5442,7 @@ function buildGraph(j){
         };
         if(audioMode === "passthrough" && g[N.CREATE_VID_FINAL]?.inputs) g[N.CREATE_VID_FINAL].inputs.audio = ["192_trim_final_audio", 0];
       } else if(a1 && a2){
-        const seg1Dur = parseFloat(((seg1Cut - 1) / 24).toFixed(4));
+        const seg1Dur = parseFloat((seg2StartFrame / 24).toFixed(4));
         const seg1Trim = (audioCrossfadeOn && cfSec > 0) ? parseFloat((seg1Dur + cfSec).toFixed(4)) : seg1Dur;
         g["193_trim_audio1"] = {
           inputs: {
@@ -5419,7 +5658,7 @@ function buildGraph(j){
     if(g[N.IMAGE_BATCH]?.inputs) g[N.IMAGE_BATCH].inputs.image_2 = ["64", 0];
     delete g[N.BLEND];
   } else if(blendOn && g[N.BLEND]?.inputs){
-    const blendStrength = parseFloat((j ? j.blendStrength : $("blendStrength")?.value) ?? "0.35");
+    const blendStrength = parseFloat((j ? j.blendStrength : $("blendStrength")?.value) ?? "0.25");
     const blendFrames = parseInt((j ? j.blendFrames : $("blendFrames")?.value) ?? "4", 10);
     const blendMode = (j ? j.blendMode : $("blendMode")?.value) || "transition_only";
     g[N.BLEND].inputs.blend_strength = blendStrength;
@@ -5562,7 +5801,7 @@ function buildGraph(j){
         av_latent: [N.FACE_INJECT, 0],
         transform: [N.FACE_CROP, 1],
         denoise_multiplier_small_face: 1.0,
-        denoise_multiplier_large_face: 1.0,
+        denoise_multiplier_large_face: frState?.adaptiveDenoise ? 0.45 : 1.0,
         scale_mode: "absolute_px",
         face_px_small: 30.0,
         face_px_large: 120.0,
@@ -5747,7 +5986,7 @@ function buildGraph(j){
           av_latent: [N.FACE_INJECT_2, 0],
           transform: [N.FACE_CROP_2, 1],
           denoise_multiplier_small_face: 1.0,
-          denoise_multiplier_large_face: 1.0,
+          denoise_multiplier_large_face: frState?.adaptiveDenoise ? 0.45 : 1.0,
           scale_mode: "absolute_px",
           face_px_small: 30.0,
           face_px_large: 120.0,
@@ -5954,7 +6193,7 @@ function buildGraph(j){
 
     // El Seg 1 cargado puede ser un _hr refinado o venir de otros megapíxeles; H3InjectVideoLatent
     // exige el tamaño del latente AV del Seg 2, así que se reescala solo para la inyección.
-    if(g[N.INJECT_LATENT]?.inputs && g[N.REF2V_SEG2]?.inputs){
+    if(motionFrames(j) !== 39 && g[N.INJECT_LATENT]?.inputs && g[N.REF2V_SEG2]?.inputs){
       g["102_seg1_to_base"] = {
         class_type: "ImageScale",
         inputs: {
@@ -5970,7 +6209,7 @@ function buildGraph(j){
     }
 
     if(g[N.REF2V_SEG2]?.inputs) g[N.REF2V_SEG2].inputs["ref_video_audios.ref_video_audio_0"] = seg1Audio;
-    if(g[N.AUDIO_CONCAT]?.inputs) g[N.AUDIO_CONCAT].inputs.audio1 = seg1Audio;
+    // El audio cargado también pasa por el recorte del nodo 65.
     if(g["65"]?.inputs) g["65"].inputs.audio = seg1Audio;
     if(g["198_ia_boost_seg1"]?.inputs) g["198_ia_boost_seg1"].inputs.audio = seg1Audio;
     if(g["199_ia_trim_seg1"]?.inputs) g["199_ia_trim_seg1"].inputs.audio = seg1Audio;
@@ -6016,6 +6255,25 @@ function buildGraph(j){
     if(g["64"]?.inputs) g["64"].inputs.images_to_insert = [N.LR_LAST_1, 0];
   }
 
+  if(runMode !== "seg1_only"){
+    if(motionFrames(j) === 39){
+      nativeJoin(g, calcFramesForDuration(dur2), blendOn ? g[N.BLEND].inputs.blend_strength : 0,
+        parseInt(j?.blendFrames ?? $("blendFrames")?.value ?? "4", 10));
+    } else {
+      // Emparejar la referencia visual con el mismo intervalo de audio.
+      const ref = g[N.REF2V_SEG2].inputs;
+      if(ref["ref_videos.ref_video_0"]?.[0] === N.SCALE_TAIL){
+        const frames = g[N.TAIL_FRAMES].inputs.indexes.split(",").length;
+        g["join_ref_sound"] = {class_type: "TrimAudioDuration", inputs: {
+          audio: g["65"].inputs.audio, start_index: (framesSeg1 - seg1Tail - frames) / 24, duration: frames / 24
+        }};
+        ref["ref_video_audios.ref_video_audio_0"] = ["join_ref_sound", 0];
+      } else {
+        delete ref["ref_video_audios.ref_video_audio_0"];
+      }
+      anchorMotion(g, seg1Tail, overlap);
+    }
+  }
   return sanitizeGraph(g);
 }
 
@@ -6086,6 +6344,7 @@ async function queueJob(runMode){
     aspectRatio: $("aspectRatioSelect")?.value || "auto",
     steps: parseInt($("stepsSlider")?.value || "20", 10),
     denoise2: parseFloat($("denoiseSlider2")?.value || "1.00"),
+    motionFrames: motionFrames(),
     seg1TrimTail: parseInt($("seg1TrimTail")?.value || "0", 10),
     sampler: $("samplerName")?.value || "res_multistep",
     scheduler: $("schedulerName")?.value || "simple",
@@ -6125,7 +6384,10 @@ async function queueJob(runMode){
     rifeMultiplier: $("rifeMultiplier")?.value || "2",
     rifeModel: $("rifeModel")?.value || "rife_v4.26.safetensors",
     blendToggle: $("blendToggle") ? $("blendToggle").checked : true,
-    blendStrength: parseFloat($("blendStrength")?.value || "0.35"),
+    blendStrength: parseFloat($("blendStrength")?.value || "0.25"),
+    audioCrossfadeToggle: $("audioCrossfadeToggle")?.checked ?? true,
+    audioCrossfadeSlider: $("audioCrossfadeSlider")?.value || "0.40",
+    audioCrossfadeCurve: $("audioCrossfadeCurve")?.value || "equal_power",
     blendFrames: parseInt($("blendFrames")?.value || "4", 10),
     blendMode: $("blendMode")?.value || "transition_only",
     mediaSlotsSnapshot: Object.fromEntries([1, 2, 3, 4, 5, 6].map(i => [i, mediaSlots[i]?.uploaded ? { ...mediaSlots[i].uploaded } : null])),
@@ -6757,7 +7019,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if(hint){
       hint.innerHTML = isOllama
         ? `🤖 <b>Asistido en vivo:</b> Al terminar el Seg 1 en ComfyUI, Ollama analizará los últimos fotogramas reales del Seg 1 y redactará el prompt final del Seg 2 siguiendo tu directriz de arriba.`
-        : `✔ <b>Directo:</b> Se enviará al Segmento 2 exactamente el texto que ves en la caja <b>Prompt 2</b> (recomendado si ya lo has escrito o mejorado con <b>✨ Mejorar prompt</b>).`;
+        : `✔ <b>Directo:</b> Se usa tu texto. El anclaje de 5 o 39 fotogramas añade una indicación de continuidad. Describe el destino de la cámara sin volver a indicar una posición de partida anterior.`;
     }
   }
   window.updateSeg2OllamaModelVisibility = updateSeg2OllamaModelVisibility;
@@ -6821,6 +7083,8 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  for(const id of ["prompt", "prompt2"]) $(id)?.addEventListener("input", updateCameraWarning);
+  $("motionFrames").addEventListener("change", updateDurationFrames);
   if($("seg1TrimTail")){
     $("seg1TrimTail").addEventListener("input", (e) => {
       if($("seg1TrimTailVal")) $("seg1TrimTailVal").textContent = `${e.target.value}f`;
@@ -7144,7 +7408,7 @@ window.addEventListener("DOMContentLoaded", () => {
           if(payload.images.length > 0){
             const seg1Prompt = $("prompt")?.value?.trim() || "";
             const seg2Hint = $("prompt2")?.value?.trim() || "";
-            payload.prompt = `ATTACHED VISUAL REFERENCES:\n${imgDescriptions.join("\n")}\n\nACTION THAT ALREADY OCCURRED IN SEGMENT 1:\n${seg1Prompt || "(Subject is introduced as seen in the base image)"}\n\nMANDATORY DIRECTOR COMMAND FOR SEGMENT 2 (translate to English if written in Spanish and execute immediately):\n${seg2Hint || "The subject smoothly continues forward, transitioning into the next logical movement or maneuver without restarting."}\n\nTask: Write the English continuation prompt for Segment 2. Maintain <Picture N> identity references (such as <Picture 2> for facial identity), do NOT restart Segment 1, and make the director's command for Segment 2 the immediate action.`;
+            payload.prompt = `ATTACHED VISUAL REFERENCES:\n${imgDescriptions.join("\n")}\n\nACTION THAT ALREADY OCCURRED IN SEGMENT 1:\n${seg1Prompt || "(Subject is introduced as seen in the base image)"}\n\nMANDATORY DIRECTOR COMMAND FOR SEGMENT 2 (translate to English and blend into the ongoing motion):\n${seg2Hint || "The subject smoothly continues forward, transitioning into the next logical movement or maneuver without restarting."}\n\nTask: Write the English continuation prompt for Segment 2. Maintain <Picture N> identity references (such as <Picture 2> for facial identity), do NOT restart Segment 1, and carry the camera movement through the join before easing into any new direction.`;
           }
         } else if(styleKey === "E" && availableSlots.length > 1){
           // R2VA: multi-imagen (hasta 3 imágenes estrictamente de los slots permitidos)
@@ -7193,7 +7457,7 @@ window.addEventListener("DOMContentLoaded", () => {
           if($("seg2PromptMode")?.value === "ollama"){
             $("seg2PromptMode").value = "direct";
             if(typeof updateSeg2OllamaModelVisibility === "function") updateSeg2OllamaModelVisibility();
-            log("ℹ️ Modo de continuidad cambiado a 'Directo' para usar este Prompt 2 mejorado tal cual (sin reescribirlo en el grafo).", "l-info");
+            log("ℹ️ Modo de continuidad cambiado a 'Directo' para usar este Prompt 2 sin reescritura por Ollama.", "l-info");
           }
           scheduleSaveSettings();
           log(`✅ Prompt 2 mejorado en ${timeStr} (${model}, ${mode}, ${styleKey}).`, "l-ok");

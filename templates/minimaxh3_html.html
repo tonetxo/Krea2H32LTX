@@ -285,6 +285,12 @@
               <option value="second_face">1 objetivo (Solo segundo · index 1)</option>
             </select>
           </div>
+          <div class="row" style="margin-top:6px;">
+            <label title="Reduce el denoise automáticamente cuando el rostro es grande (≥120 px, multiplicador 0.45) y mantiene el 100% en rostros pequeños (≤30 px). Útil en planos con zoom o acercamiento." style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:11px; text-transform:none;">
+              <input type="checkbox" id="faceRefineAdaptiveToggle" style="width:auto;margin:0;">
+              <span>Denoise adaptativo (suave en primeros planos)</span>
+            </label>
+          </div>
           <div class="row" style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border);">
             <label>Caras de referencia (Identidad opcional)</label>
             <div style="display:flex;gap:8px;margin-top:6px;">

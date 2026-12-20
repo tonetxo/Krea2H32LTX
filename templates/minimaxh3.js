@@ -374,17 +374,50 @@ setBlockSparseUI(_blockSparseState);
 
 $("attentionBackend")?.addEventListener("change", () => { saveAttentionBackend(getAttentionBackendState()); scheduleSaveH3Settings(); });
 $("unetSelect")?.addEventListener("change", (e) => {
-  // Al elegir un checkpoint FastH3, fijar VSA con su keep_percent entrenado.
-  const keep = fastH3TrainedKeep(e.target.value);
-  if(keep != null){
-    const bs = { ...getBlockSparseState(), selection: "VSA (FastVideo)", keepPercent: keep };
+  const unetName = e.target.value;
+  const turboSteps = detectH3TurboLoraSteps(typeof loras !== "undefined" ? loras : []);
+  const p = h3ModelPreset(unetName, turboSteps);
+  let disabledTurbo = false;
+  if(p.builtinTurbo && typeof loras !== "undefined" && Array.isArray(loras)){
+    for(const l of loras){
+      if(l && l.on && l.lora && H3_TURBO_LORA_RE.test(l.lora.split("/").pop())){
+        l.on = false;
+        disabledTurbo = true;
+      }
+    }
+    if(disabledTurbo){ renderLoras(); saveLoraState(); }
+  }
+  if($("samplerName") && Array.from($("samplerName").options).some(o => o.value === p.sampler)){
+    $("samplerName").value = p.sampler;
+  }
+  if($("schedulerName") && Array.from($("schedulerName").options).some(o => o.value === p.scheduler)){
+    $("schedulerName").value = p.scheduler;
+  }
+  if($("stepsSlider")){
+    $("stepsSlider").value = p.steps;
+    if($("stepsVal")) $("stepsVal").textContent = p.steps;
+  }
+  const ss = { shiftVideo: p.shiftVideo, shiftAudio: p.shiftAudio };
+  setSigmaShiftUI(ss);
+  saveSigmaShift(ss);
+  setAttentionBackendUI({ backend: p.attnBackend });
+  saveAttentionBackend({ backend: p.attnBackend });
+  if(p.optimizer === "vsa"){
+    const bs = { ...getBlockSparseState(), selection: "VSA (FastVideo)", keepPercent: p.vsaKeep };
     setBlockSparseUI(bs);
     saveBlockSparse(bs);
     setAttentionOptimizerUI("block-sparse");
     saveAttentionOptimizer({ mode: "block-sparse" });
-    log(`ℹ️ Checkpoint FastH3: optimizador fijado en VSA con keep_percent ${keep}% (valor entrenado)`, "l-info");
+  } else {
+    setAttentionOptimizerUI("h3-optimizations");
+    saveAttentionOptimizer({ mode: "h3-optimizations" });
   }
+  const sol = getSolH3State();
+  if(sol.enabled){ sol.enabled = false; setSolH3UI(sol); saveSolH3(sol); }
+  if(typeof checkLatentPass2Warnings === "function") checkLatentPass2Warnings();
   scheduleSaveH3Settings();
+  const optLbl = p.optimizer === "vsa" ? `VSA ${p.vsaKeep}%` : "H3-Optimizations";
+  log(`⚙️ Preset ${p.label}: ${p.sampler} / ${p.scheduler}, ${p.steps} pasos, shift ${p.shiftVideo}/${p.shiftAudio}, ${optLbl}${disabledTurbo ? " (LoRA turbo desactivada)" : ""}`, "l-info");
 });
 $("clipSelect")?.addEventListener("change", () => scheduleSaveH3Settings());
 $("vaeSelect")?.addEventListener("change", () => scheduleSaveH3Settings());
@@ -1392,7 +1425,8 @@ const FACEREFINE_DEFAULTS = {
   feather: 16,
   cropFactor: null,
   select: "largest_face",
-  postproc: false
+  postproc: false,
+  adaptiveDenoise: false
 };
 function loadFaceRefine(){
   try { return Object.assign({}, FACEREFINE_DEFAULTS, JSON.parse(localStorage.getItem(FACEREFINE_KEY) || "{}")); }
@@ -1410,6 +1444,7 @@ function getFaceRefineState(){
     cropFactor: ($("faceRefineCropSlider")?.dataset.explicit === "1") ? parseFloat($("faceRefineCropSlider").value) : null,
     select: $("faceRefineSelectMode")?.value || "largest_face",
     postproc: $("faceRefinePostprocToggle")?.checked ?? false,
+    adaptiveDenoise: $("faceRefineAdaptiveToggle")?.checked ?? false,
     refFace1: uploadedRefFace1 || localRefFace1 || null,
     refFace2: uploadedRefFace2 || localRefFace2 || null
   };
@@ -1462,6 +1497,9 @@ function setFaceRefineUI(s){
   }
   if($("faceRefinePostprocToggle")){
     $("faceRefinePostprocToggle").checked = !!s.postproc;
+  }
+  if($("faceRefineAdaptiveToggle")){
+    $("faceRefineAdaptiveToggle").checked = !!s.adaptiveDenoise;
   }
 }
 const _faceRefineState = loadFaceRefine();
@@ -1543,6 +1581,12 @@ $("faceRefineSelectMode")?.addEventListener("change", (e) => {
 $("faceRefinePostprocToggle")?.addEventListener("change", (e) => {
   const s = getFaceRefineState();
   s.postproc = e.target.checked;
+  saveFaceRefine(s);
+  scheduleSaveH3Settings();
+});
+$("faceRefineAdaptiveToggle")?.addEventListener("change", (e) => {
+  const s = getFaceRefineState();
+  s.adaptiveDenoise = e.target.checked;
   saveFaceRefine(s);
   scheduleSaveH3Settings();
 });
@@ -4353,7 +4397,9 @@ async function applyWorkflow(workflow, opts={}){
     const cf = (faceCropNode && faceCropNode.inputs && typeof faceCropNode.inputs.crop_factor === "number")
       ? faceCropNode.inputs.crop_factor
       : null;
-    const fr = { enabled: true, target, canvas: faceCropNode?.inputs?.canvas_width, steps: faceSched?.inputs.steps, denoise: d, feather: f, cropFactor: cf, select: sel };
+    const faceDenoiseNode = findByClass("H3PerFrameDenoise");
+    const adaptiveDenoise = typeof faceDenoiseNode?.inputs?.denoise_multiplier_large_face === "number" && faceDenoiseNode.inputs.denoise_multiplier_large_face < 0.99;
+    const fr = { enabled: true, target, canvas: faceCropNode?.inputs?.canvas_width, steps: faceSched?.inputs.steps, denoise: d, feather: f, cropFactor: cf, select: sel, adaptiveDenoise };
     setFaceRefineUI(fr);
     saveFaceRefine(fr);
     setApplied(`refinado facial (denoise ${d.toFixed(2)}, feather ${f}px)`);
@@ -5884,7 +5930,7 @@ function buildGraph(job){
         av_latent: [N.FACE_INJECT, 0],
         transform: [N.FACE_CROP, 1],
         denoise_multiplier_small_face: 1.0,
-        denoise_multiplier_large_face: 1.0,
+        denoise_multiplier_large_face: frState?.adaptiveDenoise ? 0.45 : 1.0,
         scale_mode: "absolute_px",
         face_px_small: 30.0,
         face_px_large: 120.0,
@@ -6062,7 +6108,7 @@ function buildGraph(job){
           av_latent: [N.FACE_INJECT_2, 0],
           transform: [N.FACE_CROP_2, 1],
           denoise_multiplier_small_face: 1.0,
-          denoise_multiplier_large_face: 1.0,
+          denoise_multiplier_large_face: frState?.adaptiveDenoise ? 0.45 : 1.0,
           scale_mode: "absolute_px",
           face_px_small: 30.0,
           face_px_large: 120.0,
@@ -6845,7 +6891,7 @@ function buildGraph(job){
         av_latent: [N.FACE_INJECT, 0],
         transform: [N.FACE_CROP, 1],
         denoise_multiplier_small_face: 1.0,
-        denoise_multiplier_large_face: 1.0,
+        denoise_multiplier_large_face: frState?.adaptiveDenoise ? 0.45 : 1.0,
         scale_mode: "absolute_px",
         face_px_small: 30.0,
         face_px_large: 120.0,
@@ -7028,7 +7074,7 @@ function buildGraph(job){
           av_latent: [N.FACE_INJECT_2, 0],
           transform: [N.FACE_CROP_2, 1],
           denoise_multiplier_small_face: 1.0,
-          denoise_multiplier_large_face: 1.0,
+          denoise_multiplier_large_face: frState?.adaptiveDenoise ? 0.45 : 1.0,
           scale_mode: "absolute_px",
           face_px_small: 30.0,
           face_px_large: 120.0,

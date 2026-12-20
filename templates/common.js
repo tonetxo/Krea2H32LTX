@@ -1153,6 +1153,73 @@ async function deletePrompt(){
 // sigma 0.87 y cambia la cara (con 3, en 0.62); las turbo dejan manchas de ruido a sigmas bajas.
 const H3_REFINE_SHIFT = 3.0;
 const H3_TURBO_LORA_RE = /turbo|distil|dmd|lightning|lightx2v|hyperflow|(^|[_-])\d{1,2}step/i;
+
+// --- PRESETS RECOMENDADOS POR MODELO (H3 y LTX) ---
+// Detecta los pasos sugeridos si hay alguna LoRA Turbo/destilada activa.
+function detectH3TurboLoraSteps(loraList){
+  if(!Array.isArray(loraList)) return null;
+  for(const l of loraList){
+    if(!l || !l.on || !l.lora) continue;
+    const name = String(l.lora).split("/").pop();
+    if(!H3_TURBO_LORA_RE.test(name)) continue;
+    if(/3step/i.test(name)) return 3;
+    if(/4step/i.test(name)) return 4;
+    return 8;
+  }
+  return null;
+}
+
+function h3ModelPreset(unetName, turboLoraSteps = null){
+  const u = (unetName || "").toLowerCase();
+  const sig8 = "1.0000, 0.9882, 0.9730, 0.9524, 0.9231, 0.8780, 0.8000, 0.6316, 0.0000";
+  const sig4 = "1.0000, 0.9600, 0.8800, 0.7000, 0.0000";
+  const sig3 = "1.0000, 0.9350, 0.7500, 0.0000";
+  const sigP2 = "0.9035, 0.8000, 0.6316, 0.3158, 0.0000";
+
+  if(u.includes("fasth3") && u.includes("omniref")){
+    return { label: "FastH3 OmniRef", sampler: "euler", scheduler: "simple", steps: 8, shiftVideo: 12.0, shiftAudio: 3.0, sigmasP1: sig8, sigmasP2: sigP2, optimizer: "vsa", vsaKeep: 10, attnBackend: "comfy kitchen attention", solH3: false, builtinTurbo: true };
+  }
+  if(u.includes("fasth3") && u.includes("preview")){
+    return { label: "FastH3 Preview", sampler: "res_multistep", scheduler: "simple", steps: 8, shiftVideo: 10.0, shiftAudio: 3.0, sigmasP1: sig8, sigmasP2: sigP2, optimizer: "vsa", vsaKeep: 10, attnBackend: "comfy kitchen attention", solH3: false, builtinTurbo: true };
+  }
+  if(u.includes("fasth3")){
+    return { label: "FastH3", sampler: "res_multistep", scheduler: "simple", steps: 8, shiftVideo: 10.0, shiftAudio: 3.0, sigmasP1: sig8, sigmasP2: sigP2, optimizer: "vsa", vsaKeep: 20, attnBackend: "comfy kitchen attention", solH3: false, builtinTurbo: true };
+  }
+  if(/(^|[_-])4step|turbo4/i.test(u)){
+    return { label: "H3 Turbo 4p", sampler: "euler", scheduler: "simple", steps: 4, shiftVideo: 12.0, shiftAudio: 3.0, sigmasP1: sig4, sigmasP2: sigP2, optimizer: "h3-optimizations", vsaKeep: null, attnBackend: "comfy kitchen attention", solH3: false, builtinTurbo: true };
+  }
+  if(/turbo\d|\d+step.*turbo|turbo.*\d+step|(^|[_-])8step|(^|[_-])turbo([_-]|$)/i.test(u)){
+    return { label: "H3 Turbo 8p", sampler: "res_multistep", scheduler: "simple", steps: 8, shiftVideo: 12.0, shiftAudio: 3.0, sigmasP1: sig8, sigmasP2: sigP2, optimizer: "h3-optimizations", vsaKeep: null, attnBackend: "comfy kitchen attention", solH3: false, builtinTurbo: true };
+  }
+  const steps = turboLoraSteps || 20;
+  const sigmasP1 = turboLoraSteps === 3 ? sig3 : (turboLoraSteps === 4 ? sig4 : (turboLoraSteps === 8 ? sig8 : null));
+  return {
+    label: turboLoraSteps ? `H3 base + LoRA Turbo (${turboLoraSteps}p)` : "H3 base",
+    sampler: (turboLoraSteps === 3 || turboLoraSteps === 4) ? "euler" : "res_multistep",
+    scheduler: "simple",
+    steps,
+    shiftVideo: 12.0,
+    shiftAudio: 3.0,
+    sigmasP1,
+    sigmasP2: sigP2,
+    optimizer: "h3-optimizations",
+    vsaKeep: null,
+    attnBackend: "comfy kitchen attention",
+    solH3: false,
+    builtinTurbo: false
+  };
+}
+
+function ltxModelPreset(modelName){
+  const u = (modelName || "").toLowerCase();
+  const isDistilled = /distil|turbo|dmd|8step/i.test(u);
+  const sigP1 = "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0";
+  const sigP2 = "0.909375, 0.725, 0.421875, 0.0";
+  if(isDistilled){
+    return { label: "LTX destilado", distilled: true, sampler: "euler_ancestral", ltxvSampler: "default", scheduler: "ltxv", steps: 8, videoCfg: 1.0, audioCfg: 1.0, modeP1: "manual", sigmasP1: sigP1, sigmasP2: sigP2, attnBackend: "comfy kitchen attention" };
+  }
+  return { label: "LTX base", distilled: false, sampler: "euler_ancestral", ltxvSampler: "default", scheduler: "ltxv", steps: 20, ltxvSteps: 8, videoCfg: 2.5, audioCfg: 2.5, modeP1: "scheduler", sigmasP1: sigP1, sigmasP2: sigP2, attnBackend: "comfy kitchen attention" };
+}
 function h3RefineBranch(g, ref){
   let hasShift = false;
   const clone = (ref) => {
@@ -1357,8 +1424,24 @@ function saveSysPrompts(data){
   localStorage.setItem(CONFIG.ENHANCER_SYSKEY, JSON.stringify(data));
 }
 
-function populateStyleSelect(data, mode){
+function enhancerStateKey(){
+  return `${CONFIG.ENHANCER_SYSKEY || "ltxweb_enhancer"}_state`;
+}
+function loadEnhancerState(){
+  try { return JSON.parse(localStorage.getItem(enhancerStateKey()) || "{}") || {}; }
+  catch(_){ return {}; }
+}
+function saveEnhancerState(patch){
+  const cur = loadEnhancerState();
+  const next = Object.assign({}, cur, patch || {});
+  if(patch && patch.styles) next.styles = Object.assign({}, cur.styles || {}, patch.styles);
+  try { localStorage.setItem(enhancerStateKey(), JSON.stringify(next)); } catch(_){}
+  return next;
+}
+
+function populateStyleSelect(data, mode, preferredKey = null){
   const sel = $("enhancerStyle");
+  const prevVal = preferredKey || sel.value;
   sel.innerHTML = "";
   const styles = data[mode] || {};
   for(const key of Object.keys(styles).sort()){
@@ -1366,6 +1449,9 @@ function populateStyleSelect(data, mode){
     opt.value = key;
     opt.textContent = styles[key].name || key;
     sel.appendChild(opt);
+  }
+  if(prevVal && Object.prototype.hasOwnProperty.call(styles, prevVal)){
+    sel.value = prevVal;
   }
 }
 
@@ -1624,7 +1710,8 @@ async function loadEnhancerModels(){
   const sel = $("enhancerModel");
   if(!sel) return;
 
-  const prevSelected = localStorage.getItem("enhancer_model_selected") || sel.value;
+  const st = loadEnhancerState();
+  const prevSelected = st.model || localStorage.getItem("enhancer_model_selected") || sel.value;
   sel.innerHTML = '<option value="">Cargando modelos...</option>';
 
   let ollamaModels = [];
@@ -1723,7 +1810,10 @@ async function loadEnhancerModels(){
 
   if(!sel.dataset.listenerBound){
     sel.addEventListener("change", () => {
-      if(sel.value) localStorage.setItem("enhancer_model_selected", sel.value);
+      if(sel.value){
+        localStorage.setItem("enhancer_model_selected", sel.value);
+        saveEnhancerState({ model: sel.value });
+      }
     });
     sel.dataset.listenerBound = "true";
   }
@@ -2643,8 +2733,28 @@ function initCommon(){
   });
 
   $("enhancerMode").addEventListener("change", () => {
+    const mode = $("enhancerMode").value;
     const data = loadSysPrompts();
-    populateStyleSelect(data, $("enhancerMode").value);
+    const st = loadEnhancerState();
+    populateStyleSelect(data, mode, st.styles?.[mode] || null);
+    saveEnhancerState({ mode, styles: { [mode]: $("enhancerStyle").value } });
+  });
+  $("enhancerStyle")?.addEventListener("change", () => {
+    const styleVal = $("enhancerStyle").value;
+    if(!styleVal) return;
+    const mode = $("enhancerMode").value;
+    saveEnhancerState({ styles: { [mode]: styleVal } });
+  });
+  $("enhancerChainMode")?.addEventListener("change", () => {
+    saveEnhancerState({ chainMode: $("enhancerChainMode").value });
+  });
+  $("ltx2Temperature")?.addEventListener("input", () => {
+    const v = $("ltx2Temperature").value;
+    if($("ltx2TemperatureVal")) $("ltx2TemperatureVal").textContent = parseFloat(v).toFixed(2);
+    saveEnhancerState({ ltx2Temperature: v });
+  });
+  $("ltx2Seed")?.addEventListener("input", () => {
+    saveEnhancerState({ ltx2Seed: $("ltx2Seed").value });
   });
 
   $("btnRefinePrompt").addEventListener("click", () => refineEnhancedPrompt());
@@ -2727,7 +2837,7 @@ function initCommon(){
       }
     });
     saveSysPrompts(sysPromptEditData);
-    populateStyleSelect(sysPromptEditData, $("enhancerMode").value);
+    populateStyleSelect(sysPromptEditData, $("enhancerMode").value, $("enhancerStyle").value);
     $("sysPromptModal").classList.remove("open");
     log("✅ System prompts guardados.", "l-ok");
   });
@@ -2809,12 +2919,48 @@ function initCommon(){
     input.click();
   });
 
-  // Init enhancer
-  (async () => {
-    await loadEnhancerModels();
-    const data = loadSysPrompts();
-    populateStyleSelect(data, $("enhancerMode").value);
-  })();
+  // Init enhancer: restaurar modo/estilo/LTX2 de inmediato sin esperar a loadEnhancerModels()
+  const _initSt = loadEnhancerState();
+  if(_initSt.mode && $("enhancerMode") && Array.from($("enhancerMode").options).some(o => o.value === _initSt.mode)){
+    $("enhancerMode").value = _initSt.mode;
+  }
+  const _initMode = $("enhancerMode").value;
+  populateStyleSelect(loadSysPrompts(), _initMode, _initSt.styles?.[_initMode] || null);
+  if(_initSt.ltx2Temperature !== undefined && $("ltx2Temperature")){
+    $("ltx2Temperature").value = _initSt.ltx2Temperature;
+    if($("ltx2TemperatureVal")) $("ltx2TemperatureVal").textContent = parseFloat(_initSt.ltx2Temperature).toFixed(2);
+  }
+  if(_initSt.ltx2Seed !== undefined && $("ltx2Seed")){
+    $("ltx2Seed").value = _initSt.ltx2Seed;
+  }
+  // Restaurar chainMode tras el init síncrono de cada UI (que puede reescribir sus <option>)
+  queueMicrotask(() => {
+    const st = loadEnhancerState();
+    if(st.chainMode && $("enhancerChainMode") && Array.from($("enhancerChainMode").options).some(o => o.value === st.chainMode)){
+      $("enhancerChainMode").value = st.chainMode;
+    }
+  });
+  function persistCurrentEnhancerUI(){
+    const patch = {};
+    const m = $("enhancerModel")?.value;
+    if(m) patch.model = m;
+    const mode = $("enhancerMode")?.value;
+    if(mode){
+      patch.mode = mode;
+      const stKey = $("enhancerStyle")?.value;
+      if(stKey) patch.styles = { [mode]: stKey };
+    }
+    const chain = $("enhancerChainMode")?.value;
+    if(chain) patch.chainMode = chain;
+    const temp = $("ltx2Temperature")?.value;
+    if(temp !== undefined && temp !== "") patch.ltx2Temperature = temp;
+    const seed = $("ltx2Seed")?.value;
+    if(seed !== undefined && seed !== "") patch.ltx2Seed = seed;
+    saveEnhancerState(patch);
+  }
+  $("btnEnhance")?.addEventListener("click", persistCurrentEnhancerUI);
+  window.addEventListener("pagehide", persistCurrentEnhancerUI);
+  loadEnhancerModels();
 
   // Stop buttons
   $("btnStopVideo").addEventListener("click", stopCurrentVideo);
@@ -2907,6 +3053,7 @@ let comfyLogPartial = false;
 let comfyLogOpen = false;
 let comfyLogPollTimer = null;
 let comfyLogLastWsAt = 0;
+let comfyLogSubscribed = false;
 
 function stripAnsi(text){
   return String(text || "")
@@ -2921,7 +3068,7 @@ function setComfyLogStatus(text, cls){
   el.className = "comfy-log-status" + (cls ? " " + cls : "");
 }
 
-function appendComfyLogEntries(entries, replace = false){
+function appendComfyLogEntries(entries, replace = false, forceScroll = false){
   if(replace){
     comfyLogLines = [];
     comfyLogPartial = false;
@@ -2963,32 +3110,43 @@ function appendComfyLogEntries(entries, replace = false){
 
   const view = $("comfyLogView");
   if(view){
-    const nearBottom = replace || (view.scrollHeight - view.scrollTop - view.clientHeight) < 36;
-    view.textContent = comfyLogLines.join("\n");
-    if(nearBottom) view.scrollTop = view.scrollHeight;
+    const nextText = comfyLogLines.join("\n");
+    if(view.textContent === nextText){
+      if(forceScroll) view.scrollTop = view.scrollHeight;
+      return;
+    }
+    const nearBottom = forceScroll || (view.scrollHeight - view.scrollTop - view.clientHeight) < 36;
+    const prevScrollTop = view.scrollTop;
+    view.textContent = nextText;
+    view.scrollTop = nearBottom ? view.scrollHeight : prevScrollTop;
   }
 }
 
 async function setComfyLogSubscribed(enabled){
+  if(!enabled) comfyLogSubscribed = false;
   if(typeof CLIENT_ID === "undefined" || !CLIENT_ID) return;
   try {
     const base = server();
-    await fetch(`${base}/internal/logs/subscribe`, {
+    const r = await fetch(`${base}/internal/logs/subscribe`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ clientId: CLIENT_ID, enabled: !!enabled }),
       signal: AbortSignal.timeout(4000),
     });
-  } catch(_){}
+    comfyLogSubscribed = !!enabled && !!r.ok;
+  } catch(_){
+    comfyLogSubscribed = false;
+  }
 }
 
-async function fetchComfyLogsRaw(){
+async function fetchComfyLogsRaw(opts = {}){
+  const forceScroll = !!opts.scrollToBottom;
   const base = server();
   try {
     let r = await fetch(`${base}/internal/logs/raw`, { signal: AbortSignal.timeout(5000) });
     if(r.ok){
       const d = await r.json();
-      appendComfyLogEntries(d?.entries || [], true);
+      appendComfyLogEntries(d?.entries || [], true, forceScroll);
       setComfyLogStatus("en vivo", "live");
       return;
     }
@@ -2996,7 +3154,7 @@ async function fetchComfyLogsRaw(){
     r = await fetch(`${base}/internal/logs`, { signal: AbortSignal.timeout(5000) });
     if(!r.ok) throw new Error(`HTTP ${r.status}`);
     const txt = await r.json();
-    appendComfyLogEntries(typeof txt === "string" ? [txt] : [], true);
+    appendComfyLogEntries(typeof txt === "string" ? [txt] : [], true, forceScroll);
     setComfyLogStatus("en vivo", "live");
   } catch(e){
     setComfyLogStatus("sin conexión", "err");
@@ -3050,12 +3208,14 @@ function initComfyLogDrawer(){
     if(arrow) arrow.textContent = comfyLogOpen ? "▼" : "▶";
     if(comfyLogOpen){
       setComfyLogStatus("cargando...", "");
-      fetchComfyLogsRaw();
+      fetchComfyLogsRaw({ scrollToBottom: true });
       setComfyLogSubscribed(true);
       clearInterval(comfyLogPollTimer);
       comfyLogPollTimer = setInterval(() => {
-        if(comfyLogOpen && !document.hidden && (Date.now() - comfyLogLastWsAt) > 4000){
-          fetchComfyLogsRaw();
+        // Si el WS ya está suscrito a los logs, no hacer polling HTTP de respaldo cuando no hay actividad
+        const wsLive = comfyLogSubscribed && socket && socket.readyState === WebSocket.OPEN;
+        if(comfyLogOpen && !document.hidden && !wsLive && (Date.now() - comfyLogLastWsAt) > 4000){
+          fetchComfyLogsRaw({ scrollToBottom: false });
         }
       }, 3000);
     } else {
@@ -3071,7 +3231,7 @@ function initComfyLogDrawer(){
       toggle?.click();
     } else {
       setComfyLogStatus("actualizando...", "");
-      fetchComfyLogsRaw();
+      fetchComfyLogsRaw({ scrollToBottom: true });
     }
   });
 

@@ -776,6 +776,36 @@ $("schedulerName")?.addEventListener("change", saveKrea2Sampler);
 $("steps")?.addEventListener("input", saveKrea2Sampler);
 $("etaSlider")?.addEventListener("input", saveKrea2Sampler);
 
+function krea2ModelPreset(modelName){
+  const u = (modelName || "").toLowerCase();
+  if(u.includes("flux3") && u.includes("base")){
+    return { label: "Flux3 Base", sampler: "linear/euler", scheduler: "simple", eta: 0.0, steps: 20, attnBackend: "comfy kitchen attention" };
+  }
+  if(u.includes("flux3")){
+    return { label: "Flux3 SD", sampler: "linear/euler", scheduler: "simple", eta: 0.0, steps: 8, attnBackend: "comfy kitchen attention" };
+  }
+  if((u.includes("klein") || u.includes("flux2")) && !u.includes("krea")){
+    if(u.includes("base")){
+      return { label: "Flux2/Klein Base", sampler: "linear/euler", scheduler: "simple", eta: 0.0, steps: 20, attnBackend: "comfy kitchen attention" };
+    }
+    return { label: "Flux2/Klein", sampler: "linear/euler", scheduler: "simple", eta: 0.0, steps: 4, attnBackend: "comfy kitchen attention" };
+  }
+  if(u.includes("krea") && /turbo|4step|8step/i.test(u)){
+    return { label: "Krea2 Turbo", sampler: "exponential/ddim", scheduler: "beta57", eta: 0.5, steps: 8, attnBackend: "comfy kitchen attention" };
+  }
+  return { label: "Krea2", sampler: "exponential/ddim", scheduler: "beta57", eta: 0.5, steps: 10, attnBackend: "comfy kitchen attention" };
+}
+$("modelSelect")?.addEventListener("change", (e) => {
+  const p = krea2ModelPreset(e.target.value);
+  setKrea2SamplerUI(p);
+  saveKrea2Sampler();
+  if($("attentionBackend") && Array.from($("attentionBackend").options).some(o => o.value === p.attnBackend)){
+    $("attentionBackend").value = p.attnBackend;
+    try { localStorage.setItem(KREA2_ATTN_KEY, p.attnBackend); } catch(_){}
+  }
+  log(`⚙️ Preset ${p.label}: ${p.sampler} / ${p.scheduler}, ${p.steps} pasos, eta ${p.eta.toFixed(2)}, ${p.attnBackend}`, "l-info");
+});
+
 const savedKrea2Prefix = localStorage.getItem("krea2_filename_prefix");
 if(savedKrea2Prefix && $("filenamePrefix")) $("filenamePrefix").value = savedKrea2Prefix;
 $("filenamePrefix")?.addEventListener("input", (e) => {

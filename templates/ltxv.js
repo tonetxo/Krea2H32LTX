@@ -3257,15 +3257,30 @@ $("prompt")?.addEventListener("input", scheduleSaveLtxvSettings);
 $("filenamePrefix")?.addEventListener("input", scheduleSaveLtxvSettings);
 $("modelSelect")?.addEventListener("change", () => {
   const m = $("modelSelect").value || "";
-  const is25 = m.includes("ltx-2.5") || m.includes("transformer");
+  const is25 = m.includes("ltx-2.5") || m.toLowerCase().includes("ltx25") || m.includes("transformer");
   if(is25 && typeof AVAILABLE_VAES !== "undefined"){
     const v25 = AVAILABLE_VAES.find(v => v.includes("ltx-2.5-video-vae-conv-bf16")) ||
                 AVAILABLE_VAES.find(v => v.includes("ltx-2.5-video-vae-bf16"));
     const a25 = AVAILABLE_VAES.find(v => v.includes("ltx-2.5-audio-vae-bf16"));
     if(v25 && $("vaeSelect")) $("vaeSelect").value = v25;
     if(a25 && $("audioVaeSelect")) $("audioVaeSelect").value = a25;
-    log("ℹ️ Modelo LTX-2.5 seleccionado: VAEs 2.5 de vídeo y audio asignados automáticamente", "l-info");
   }
+  const p = ltxModelPreset(m);
+  const stepsEl = $("firstPassSteps");
+  if(stepsEl){
+    const min = parseInt(stepsEl.min || "4", 10);
+    const max = parseInt(stepsEl.max || "12", 10);
+    const st = Math.min(max, Math.max(min, p.ltxvSteps ?? p.steps));
+    stepsEl.value = st;
+    if($("firstPassStepsVal")) $("firstPassStepsVal").textContent = st;
+  }
+  if($("ltxvSampler") && Array.from($("ltxvSampler").options).some(o => o.value === p.ltxvSampler)){
+    $("ltxvSampler").value = p.ltxvSampler;
+  }
+  if($("sageAttentionType") && Array.from($("sageAttentionType").options).some(o => o.value === p.attnBackend)){
+    $("sageAttentionType").value = p.attnBackend;
+  }
+  log(`⚙️ Preset ${p.label}: euler_ancestral, ${stepsEl?.value || 8} pasos en pase 1, ${p.attnBackend}${is25 ? " + VAEs 2.5" : ""}${!p.distilled ? " (nota: este flujo usa pipeline destilado de 2 pases)" : ""}.`, "l-info");
   scheduleSaveLtxvSettings();
 });
 $("textEncoderSelect")?.addEventListener("change", scheduleSaveLtxvSettings);

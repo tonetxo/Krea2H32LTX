@@ -219,7 +219,7 @@ function defaultState(){
     i2v: { strength: 1.0, fitRes: true, llmImage: true },
     rife: { enabled: false, engine: "rtx", multiplier: 2, model: "rife_v4.26.safetensors" },
     rtx: { enabled: false, engine: "rtx", quality: "HIGHBITRATE_ULTRA", scale: 2, detail: 1.0 },
-    faceRefine: { enabled: false, target: "face", canvas: 512, steps: 4, denoise: 0.35, feather: 16, cropFactor: null, select: "largest_face" },
+    faceRefine: { enabled: false, target: "face", canvas: 512, steps: 4, denoise: 0.35, feather: 16, cropFactor: null, select: "largest_face", adaptiveDenoise: false },
     postfx: { enabled: false, lut: { enabled: true, name: "", strength: 0.8 }, vignette: { enabled: false, intensity: 0.25 }, grain: { enabled: false, power: 0.15 } },
     videoConcat: defaultVideoConcat(),
     prefix: "video/LTXH3",
@@ -530,17 +530,45 @@ for(const model of ["ltx", "h3"]){
     $(model + suffix).addEventListener("change", (e) => {
       state.models[model][field] = e.target.value;
       if(model === "h3" && field === "unet"){
-        if(isH3BuiltinTurbo(e.target.value)){
-          let disabledTurbo = false;
+        const turboSteps = detectH3TurboLoraSteps(state.models.h3.loras);
+        const p = h3ModelPreset(e.target.value, turboSteps);
+        let disabledTurbo = false;
+        if(p.builtinTurbo){
           for(const l of state.models.h3.loras){
             if(l.on && isH3TurboLora(l.lora)){ l.on = false; disabledTurbo = true; }
           }
-          if(disabledTurbo){
-            renderLoraList("h3");
-            log("ℹ️ Checkpoint H3 con Turbo integrado: LoRA Turbo desactivada para evitar doble destilación.", "l-info");
+          if(disabledTurbo) renderLoraList("h3");
+        }
+        const s1 = state.sampling.h3.p1, s2 = state.sampling.h3.p2;
+        s1.sampler = p.sampler; s1.scheduler = p.scheduler; s1.steps = p.steps; s1.attnBackend = p.attnBackend;
+        if(p.sigmasP1){ s1.mode = "manual"; s1.sigmas = p.sigmasP1; }
+        else { s1.mode = "scheduler"; s1.denoise = 1.0; }
+        s2.sampler = p.sampler; s2.scheduler = p.scheduler; s2.attnBackend = p.attnBackend;
+        s2.mode = "manual"; s2.sigmas = p.sigmasP2; s2.steps = 4;
+        if(p.optimizer !== "vsa"){
+          for(const role of ["p1", "p2"]){
+            if(state.sampling.h3[role].sparse.mode !== "h3sparse"){
+              state.sampling.h3[role].sparse.mode = "h3sparse";
+            }
           }
+          if(state.autoTune) applyDynamicTuning({ silent: true });
         }
         applyFastH3Rule();
+        renderSampling("h3");
+        log(`⚙️ Preset ${p.label}: ${p.sampler}, ${p.steps} pasos (${p.sigmasP1 ? "sigmas manuales" : p.scheduler}), ${p.optimizer === "vsa" ? `VSA ${p.vsaKeep}%` : "H3 Sparse"}${disabledTurbo ? " (LoRA turbo desactivada)" : ""}.`, "l-info");
+      } else if(model === "ltx" && field === "unet"){
+        const p = ltxModelPreset(e.target.value);
+        const s1 = state.sampling.ltx.p1, s2 = state.sampling.ltx.p2;
+        s1.sampler = p.sampler; s1.scheduler = p.scheduler; s1.steps = p.steps;
+        s1.videoCfg = p.videoCfg; s1.audioCfg = p.audioCfg; s1.attnBackend = p.attnBackend;
+        s1.mode = p.modeP1;
+        if(p.modeP1 === "manual") s1.sigmas = p.sigmasP1;
+        else s1.denoise = 1.0;
+        s2.sampler = p.sampler; s2.scheduler = p.scheduler;
+        s2.videoCfg = 1.0; s2.audioCfg = 1.0; s2.attnBackend = p.attnBackend;
+        s2.mode = "manual"; s2.sigmas = p.sigmasP2; s2.steps = 3;
+        renderSampling("ltx");
+        log(`⚙️ Preset ${p.label}: ${p.sampler}, ${p.steps} pasos, CFG ${p.videoCfg}/${p.audioCfg} (${p.modeP1 === "manual" ? "sigmas manuales" : p.scheduler}).`, "l-info");
       }
       renderLoraHints();
       saveState();
@@ -1124,6 +1152,7 @@ function renderFaceRefine(){
   $("faceRefineCrop").value = crop; $("faceRefineCropVal").textContent = crop.toFixed(1) + "x";
   $("faceRefineCropHint").textContent = fr.cropFactor == null ? "(por defecto)" : "(doble clic: por defecto)";
   $("faceRefineSelectMode").value = fr.select;
+  $("faceRefineAdaptiveToggle").checked = !!fr.adaptiveDenoise;
   // Las referencias de identidad solo valen para rostros; la segunda, con dos objetivos.
   $("refFaceRow").style.display = passes[0].el === "face" ? "" : "none";
   $("refFace2Dropzone").style.display = passes[1]?.el === "face" ? "" : "none";
@@ -1139,6 +1168,7 @@ $("faceRefineFeather").addEventListener("input", refineSet(fr => fr.feather = pa
 $("faceRefineCrop").addEventListener("input", refineSet(fr => fr.cropFactor = parseFloat($("faceRefineCrop").value)));
 $("faceRefineCrop").addEventListener("dblclick", refineSet(fr => fr.cropFactor = null));
 $("faceRefineSelectMode").addEventListener("change", refineSet(fr => fr.select = $("faceRefineSelectMode").value));
+$("faceRefineAdaptiveToggle").addEventListener("change", refineSet(fr => fr.adaptiveDenoise = $("faceRefineAdaptiveToggle").checked));
 
 // Caras de referencia (identidad), guardadas en IndexedDB como la imagen de inicio.
 const refFaces = [null, null];
@@ -1715,7 +1745,7 @@ function appendElementRefine(g, H, images, job, scene){
     add("inject", "H3InjectVideoLatent", { av_latent: [id("cond"), 1], images: [id("crop"), 0], vae: [H.VAE_V, 0] }, "Recorte → latente");
     add("denoise", "H3PerFrameDenoise", {
       model, av_latent: [id("inject"), 0], transform: [id("crop"), 1],
-      denoise_multiplier_small_face: 1.0, denoise_multiplier_large_face: 1.0, scale_mode: "absolute_px",
+      denoise_multiplier_small_face: 1.0, denoise_multiplier_large_face: fr.adaptiveDenoise ? 0.45 : 1.0, scale_mode: "absolute_px",
       face_px_small: 30.0, face_px_large: 120.0, gamma: 1.0, smooth_frames: 9,
     }, "Denoise por fotograma");
     add("sigmas", "BasicScheduler", { model: [id("denoise"), 2], scheduler: "simple", steps: fr.steps, denoise: fr.denoise }, "Sigmas");

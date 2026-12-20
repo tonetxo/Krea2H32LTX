@@ -315,7 +315,7 @@ const ARCH_CLIP = {
   qwen21: { keyword: "qwen3vl_8b_nvfp4_heretic", type: "qwen_image" },
   flux2:  { keyword: "qwen3vl_8b", type: "flux2" },
   flux3:  { keyword: "qwen3vl_4b", type: "flux3" },
-  moss:   { keyword: "qwen3.5_9b_w4a8_gptq", type: "moss_image" },
+  moss:   { keyword: "qwen3.5_9b_int8_convrot", type: "moss_image" },
 };
 
 function archClipType(family){
@@ -506,6 +506,20 @@ const ARCH_PROFILES = {
     refinerSampler: "euler",
     refinerScheduler: "simple",
     refinerDenoise: 0.35,
+    attnBackend: "comfy kitchen attention",
+    clip: "qwen3vl_4b"
+  },
+  krea_finetune: {
+    steps: 10,
+    cfg: 1.0,
+    sampler: "er_sde",
+    scheduler: "bong_tangent",
+    refinerSteps: 6,
+    refinerCfg: 1.0,
+    refinerSampler: "euler",
+    refinerScheduler: "simple",
+    refinerDenoise: 0.35,
+    attnBackend: "comfy kitchen attention",
     clip: "qwen3vl_4b"
   },
   qwen: {
@@ -513,14 +527,15 @@ const ARCH_PROFILES = {
     cfg: 1.0,
     sampler: "euler",
     scheduler: "simple",
-    refinerSteps: 20,
+    refinerSteps: 12,
     refinerCfg: 1.0,
     refinerSampler: "euler",
     refinerScheduler: "simple",
     refinerDenoise: 0.30,
+    attnBackend: "comfy kitchen attention",
     clip: "qwen3vl_8b"
   },
-  flux2: {
+  qwen_turbo: {
     steps: 8,
     cfg: 1.0,
     sampler: "euler",
@@ -529,7 +544,34 @@ const ARCH_PROFILES = {
     refinerCfg: 1.0,
     refinerSampler: "euler",
     refinerScheduler: "simple",
+    refinerDenoise: 0.30,
+    attnBackend: "comfy kitchen attention",
+    clip: "qwen3vl_8b"
+  },
+  flux2: {
+    steps: 4,
+    cfg: 1.0,
+    sampler: "euler",
+    scheduler: "simple",
+    refinerSteps: 4,
+    refinerCfg: 1.0,
+    refinerSampler: "euler",
+    refinerScheduler: "simple",
     refinerDenoise: 0.35,
+    attnBackend: "comfy kitchen attention",
+    clip: "qwen3vl_8b"
+  },
+  flux2_base: {
+    steps: 20,
+    cfg: 1.0,
+    sampler: "euler",
+    scheduler: "simple",
+    refinerSteps: 10,
+    refinerCfg: 1.0,
+    refinerSampler: "euler",
+    refinerScheduler: "simple",
+    refinerDenoise: 0.35,
+    attnBackend: "comfy kitchen attention",
     clip: "qwen3vl_8b"
   },
   flux3: {
@@ -542,6 +584,20 @@ const ARCH_PROFILES = {
     refinerSampler: "euler",
     refinerScheduler: "simple",
     refinerDenoise: 0.35,
+    attnBackend: "comfy kitchen attention",
+    clip: "qwen3vl_4b"
+  },
+  flux3_base: {
+    steps: 20,
+    cfg: 1.0,
+    sampler: "euler",
+    scheduler: "simple",
+    refinerSteps: 10,
+    refinerCfg: 1.0,
+    refinerSampler: "euler",
+    refinerScheduler: "simple",
+    refinerDenoise: 0.35,
+    attnBackend: "comfy kitchen attention",
     clip: "qwen3vl_4b"
   },
   // MOSS-Image (template oficial de ComfyUI, PR #17095): 25 pasos, CFG 2.5, er_sde/simple,
@@ -556,7 +612,34 @@ const ARCH_PROFILES = {
     refinerSampler: "er_sde",
     refinerScheduler: "simple",
     refinerDenoise: 0.35,
-    clip: "qwen3.5_9b_w4a8_gptq"
+    attnBackend: "comfy kitchen attention",
+    clip: "qwen3.5_9b_int8_convrot"
+  },
+  moss_turbo: {
+    steps: 8,
+    cfg: 1.0,
+    sampler: "euler",
+    scheduler: "simple",
+    refinerSteps: 6,
+    refinerCfg: 1.0,
+    refinerSampler: "euler",
+    refinerScheduler: "simple",
+    refinerDenoise: 0.35,
+    attnBackend: "comfy kitchen attention",
+    clip: "qwen3.5_9b_int8_convrot"
+  },
+  moss_4step: {
+    steps: 4,
+    cfg: 1.0,
+    sampler: "euler",
+    scheduler: "simple",
+    refinerSteps: 4,
+    refinerCfg: 1.0,
+    refinerSampler: "euler",
+    refinerScheduler: "simple",
+    refinerDenoise: 0.35,
+    attnBackend: "comfy kitchen attention",
+    clip: "qwen3.5_9b_int8_convrot"
   }
 };
 
@@ -567,6 +650,26 @@ function profileForFamily(family){
   if(family === "flux3") return "flux3";
   if(family === "moss") return "moss";
   return "krea";
+}
+
+function profileForModel(unetName){
+  const u = (unetName || "").toLowerCase();
+  const family = unetArchFamily(unetName);
+  if(family === "moss"){
+    if(/4step/i.test(u)) return "moss_4step";
+    if(/turbo/i.test(u)) return "moss_turbo";
+    return "moss";
+  }
+  if(family === "qwen21"){
+    return /turbo/i.test(u) ? "qwen_turbo" : "qwen";
+  }
+  if(family === "flux3"){
+    return /base/i.test(u) ? "flux3_base" : "flux3";
+  }
+  if(family === "flux2"){
+    return /base/i.test(u) ? "flux2_base" : "flux2";
+  }
+  return /turbo|4step|8step/i.test(u) ? "krea" : "krea_finetune";
 }
 
 // Estado de "tocado por el usuario": solo se resetea a perfil si el campo aún está limpio.
@@ -589,23 +692,30 @@ function setInputValue(elId, value, { silent = false, mark = true } = {}){
 // Aplica un perfil SOLO a la etapa indicada (stage: "base" | "refiner" | "base_only").
 // Antes aplicaba base y refiner siempre, de modo que dos llamadas seguidas (una por
 // etapa) se pisaban entre si y la base terminaba con los valores del refiner.
-function applyProfile(profile, stage){
+function applyProfile(profile, stage, { force = false } = {}){
   const p = ARCH_PROFILES[profile];
   if(!p) return;
+  const attn = p.attnBackend || "comfy kitchen attention";
   if(stage === "base" || stage === "base_only"){
-    if(!isTouched("baseSteps")) setInputValue("baseSteps", p.steps, { silent: true, mark: false });
-    if(!isTouched("baseCfg")) setInputValue("baseCfg", p.cfg, { silent: true, mark: false });
-    if(!isTouched("baseSamplerName")) setInputValue("baseSamplerName", p.sampler, { silent: true, mark: false });
-    if(!isTouched("baseSchedulerName")) setInputValue("baseSchedulerName", p.scheduler, { silent: true, mark: false });
+    if(force || !isTouched("baseSteps")) setInputValue("baseSteps", p.steps, { silent: true, mark: false });
+    if(force || !isTouched("baseCfg")) setInputValue("baseCfg", p.cfg, { silent: true, mark: false });
+    if(force || !isTouched("baseSamplerName")) setInputValue("baseSamplerName", p.sampler, { silent: true, mark: false });
+    if(force || !isTouched("baseSchedulerName")) setInputValue("baseSchedulerName", p.scheduler, { silent: true, mark: false });
+    if(force && $("baseAttentionBackend") && Array.from($("baseAttentionBackend").options).some(o => o.value === attn)){
+      setInputValue("baseAttentionBackend", attn, { silent: true, mark: false });
+    }
   }
   if(stage === "refiner"){
-    if(!isTouched("refinerSteps")) setInputValue("refinerSteps", p.refinerSteps, { silent: true, mark: false });
-    if(!isTouched("refinerCfg")) setInputValue("refinerCfg", p.refinerCfg, { silent: true, mark: false });
-    if(!isTouched("refinerSamplerName")) setInputValue("refinerSamplerName", p.refinerSampler, { silent: true, mark: false });
-    if(!isTouched("refinerSchedulerName")) setInputValue("refinerSchedulerName", p.refinerScheduler, { silent: true, mark: false });
-    if(!isTouched("refinerDenoise")){
+    if(force || !isTouched("refinerSteps")) setInputValue("refinerSteps", p.refinerSteps, { silent: true, mark: false });
+    if(force || !isTouched("refinerCfg")) setInputValue("refinerCfg", p.refinerCfg, { silent: true, mark: false });
+    if(force || !isTouched("refinerSamplerName")) setInputValue("refinerSamplerName", p.refinerSampler, { silent: true, mark: false });
+    if(force || !isTouched("refinerSchedulerName")) setInputValue("refinerSchedulerName", p.refinerScheduler, { silent: true, mark: false });
+    if(force || !isTouched("refinerDenoise")){
       setInputValue("refinerDenoise", p.refinerDenoise, { silent: true, mark: false });
       if($("refinerDenoiseVal")) $("refinerDenoiseVal").textContent = p.refinerDenoise.toFixed(2);
+    }
+    if(force && $("refinerAttentionBackend") && Array.from($("refinerAttentionBackend").options).some(o => o.value === attn)){
+      setInputValue("refinerAttentionBackend", attn, { silent: true, mark: false });
     }
   }
 }
@@ -792,10 +902,23 @@ function invertOrder(){
 }
 
 // Recalcula CLIP (solo si es incompatible) y perfil de una etapa a partir de su UNET actual.
-function syncStageToUnet(unetSelId, clipSelId, prefix){
-  const family = unetArchFamily($(unetSelId)?.value);
-  ensureCompatibleClip($(clipSelId), family, $(unetSelId)?.value);
-  applyProfile(profileForFamily(family), prefix);
+function syncStageToUnet(unetSelId, clipSelId, prefix, { force = false } = {}){
+  const unetName = $(unetSelId)?.value;
+  const family = unetArchFamily(unetName);
+  const profileKey = profileForModel(unetName);
+  ensureCompatibleClip($(clipSelId), family, unetName);
+  applyProfile(profileKey, prefix, { force });
+  if(force){
+    const p = ARCH_PROFILES[profileKey];
+    if(p){
+      const isRef = prefix === "refiner";
+      const st = isRef ? p.refinerSteps : p.steps;
+      const cfg = isRef ? p.refinerCfg : p.cfg;
+      const smp = isRef ? p.refinerSampler : p.sampler;
+      const sch = isRef ? p.refinerScheduler : p.scheduler;
+      log(`⚙️ Preset ${isRef ? "Refinador" : "Base"} (${profileKey}): ${smp} / ${sch}, ${st} pasos, CFG ${cfg}, ${p.attnBackend || "comfy kitchen attention"}`, "l-info");
+    }
+  }
   return family;
 }
 
@@ -4718,8 +4841,8 @@ function initKreaQwenUI() {
     resetTouched(); // Cambiar modo limpia el estado de "tocado" para que el perfil se aplique limpio.
     applyComboMode(e.target.value);
   });
-  $("baseUnetSelect")?.addEventListener("change", () => { syncStageToUnet("baseUnetSelect", "baseClipSelect", "base"); updateVaeSelectors(); });
-  $("refinerUnetSelect")?.addEventListener("change", () => { syncStageToUnet("refinerUnetSelect", "refinerClipSelect", "refiner"); updateVaeSelectors(); });
+  $("baseUnetSelect")?.addEventListener("change", () => { syncStageToUnet("baseUnetSelect", "baseClipSelect", "base", { force: true }); updateVaeSelectors(); });
+  $("refinerUnetSelect")?.addEventListener("change", () => { syncStageToUnet("refinerUnetSelect", "refinerClipSelect", "refiner", { force: true }); updateVaeSelectors(); });
   $("btnInvertOrder")?.addEventListener("click", () => { resetTouched(); invertOrder(); });
 
   $("mpSlider")?.addEventListener("input", (e) => {

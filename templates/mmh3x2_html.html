@@ -42,9 +42,10 @@
         <div class="row" style="margin-top:8px; border-top:1px solid var(--border); padding-top:8px;">
           <label>Modo de continuidad al generar en ComfyUI</label>
           <select id="seg2PromptMode">
-            <option value="direct" selected>Directo (usar el texto de Prompt 2 tal cual)</option>
+            <option value="direct" selected>Directo (sin reescritura por Ollama)</option>
             <option value="ollama">Asistido en vivo (Ollama analiza el final real de Seg 1 + tu directriz)</option>
           </select>
+          <div class="hint" id="cameraWarning" hidden style="margin-top:5px;color:var(--accent);"></div>
           <div class="hint" id="seg2PromptModeHint" style="font-size:10px;margin-top:4px;line-height:1.35;"></div>
         </div>
         <div class="row" id="rowSeg2OllamaModel" style="margin-top:8px; display:none;">
@@ -161,7 +162,7 @@
           <label style="font-size:13px;font-weight:600;color:var(--text);">Vídeo de Referencia para Seg 2 <span class="hint">(Opcional)</span></label>
           <div class="video-slot-wrap" id="slotVid">
             <input type="file" id="fileInputVid" accept="video/mp4,video/webm,video/quicktime">
-            <div class="ph" id="phVid">Vacío = usa automáticamente los últimos 2s generados del Seg 1.<br><span style="color:var(--accent);">Arrastra o haz clic aquí para subir un vídeo externo.</span></div>
+            <div class="ph" id="phVid">Vacío = continuar desde el final del Seg 1.<br><span style="color:var(--accent);">Arrastra o haz clic aquí para subir un vídeo externo.</span></div>
             <video id="previewSlotVid" controls muted loop style="display:none;"></video>
             <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;">
               <span class="media-slot-info" id="infoVid"></span>
@@ -327,6 +328,12 @@
             </select>
           </div>
           <div class="row" style="margin-top:6px;">
+            <label title="Reduce el denoise automáticamente cuando el rostro es grande (≥120 px, multiplicador 0.45) y mantiene el 100% en rostros pequeños (≤30 px). Útil en planos con zoom o acercamiento." style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:11px; text-transform:none;">
+              <input type="checkbox" id="faceRefineAdaptiveToggle" style="width:auto;margin:0;">
+              <span>Denoise adaptativo (suave en primeros planos)</span>
+            </label>
+          </div>
+          <div class="row" style="margin-top:6px;">
             <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:11px; text-transform:none;">
               <input type="checkbox" id="faceRefinePostprocToggle">
               <span>Re-aplicar RTX y RIFE al clip refinado</span>
@@ -462,17 +469,25 @@
           <div class="slider-val" id="stepsVal">20</div>
         </div>
         <div class="row slider-row">
-          <label>Denoise Seg 2 <span class="hint">(Continuidad latente 2s)</span></label>
+          <label>Denoise Seg 2 <span class="hint">(Inyección de vídeo)</span></label>
           <input type="range" id="denoiseSlider2" min="0.50" max="1.00" step="0.01" value="1.00">
           <div class="slider-val" id="denoiseVal2">1.00</div>
         </div>
-        <div class="hint" style="font-size:10px;margin-top:-4px;margin-bottom:8px;">1.00 = ruido total (regenera). 0.85-0.95 = conserva trayectoria e inercia física de los 2s inyectados.</div>
+        <div class="hint" id="denoiseHint">1,00 regenera el vídeo. Un valor menor conserva parte de la referencia y puede repetir su movimiento.</div>
         <div class="row slider-row">
           <label>Recortar final Seg 1 <span class="hint">(frames a 24fps)</span></label>
           <input type="range" id="seg1TrimTail" min="0" max="24" step="1" value="0">
           <div class="slider-val" id="seg1TrimTailVal">0f</div>
         </div>
-        <div class="hint" style="font-size:10px;margin-top:-4px;margin-bottom:8px;">Descarta la frenada final del Seg 1: el Seg 2 continúa desde ese frame y el final los omite.</div>
+        <div class="row">
+          <label for="motionFrames">Anclaje de cámara</label>
+          <select id="motionFrames">
+            <option value="39" selected>Continuidad H3 · 39 fotogramas</option>
+            <option value="5">5 fotogramas · experimental</option>
+            <option value="1">1 fotograma · clásico</option>
+          </select>
+        </div>
+        <div id="joinHint" class="hint"></div>
         <div class="row two-col">
           <div>
             <label>Sampler</label>
@@ -829,7 +844,7 @@
                 </div>
                 <div class="hint" style="font-size:10px;margin-top:2px;">Con otro UNet el refinado no hereda las LoRAs del pase 1: elige aquí su Turbo LoRA. Memory Optimization se aplica si está activa (salvo FastH3).</div>
               </div>
-              <div class="hint" style="font-size:10px;margin-top:4px;line-height:1.35;">Cada segmento se reescala en latente y se re-muestrea con su propio prompt y referencias (mismo modelo y optimizaciones que el pase 1). El Seg 2 se re-ancla al último frame del Seg 1 refinado. Denoise 0.40–0.50 = fiel, 0.60 = equilibrio. Con esto activo, RTX Super Resolution suele sobrar.</div>
+              <div class="hint" style="font-size:10px;margin-top:4px;line-height:1.35;">Cada segmento se reescala en latente y se re-muestrea con su propio prompt y referencias (mismo modelo y optimizaciones que el pase 1). En continuidad H3 se protegen también los 39 fotogramas del Seg 1 refinado. Denoise 0.40–0.50 = fiel, 0.60 = equilibrio. Con esto activo, RTX Super Resolution suele sobrar.</div>
             </div>
           </div>
           <!-- RTX Video Super Resolution -->
@@ -903,13 +918,13 @@
           <!-- Suavizado de empalme temporal (Vídeo) -->
           <div class="row" style="margin-top:8px;border-top:1px solid var(--border);padding-top:8px;">
             <label class="toggle-label" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-              <input type="checkbox" id="blendToggle" checked> <span>Suavizar empalme de vídeo (VideoTemporalBlend)</span>
+              <input type="checkbox" id="blendToggle" checked> <span>Suavizado temporal adicional</span>
             </label>
             <div id="blendControls" style="margin-top:6px;">
               <div class="row two-col">
                 <div>
-                  <label style="font-size:10px;">Fuerza empalme: <b id="blendStrengthVal">0.35</b></label>
-                  <input type="range" id="blendStrength" min="0.05" max="1.0" step="0.05" value="0.35" style="width:100%;">
+                  <label style="font-size:10px;">Fuerza empalme: <b id="blendStrengthVal">0.25</b></label>
+                  <input type="range" id="blendStrength" min="0.05" max="1.0" step="0.05" value="0.25" style="width:100%;">
                 </div>
                 <div>
                   <label style="font-size:10px;">Frames transición: <b id="blendFramesVal">4f</b></label>
@@ -919,8 +934,8 @@
               <div class="row" style="margin-top:6px;">
                 <label style="font-size:10px;">Modo de suavizado</label>
                 <select id="blendMode" style="width:100%;">
-                  <option value="transition_only" selected>Solo empalme (Recomendado · transition_only)</option>
-                  <option value="full_video">Todo el vídeo (full_video)</option>
+                  <option value="transition_only" selected>Extremos del Seg 2 (VideoTemporalBlend)</option>
+                  <option value="full_video">Todo el Seg 2 (VideoTemporalBlend)</option>
                 </select>
               </div>
             </div>
@@ -998,7 +1013,7 @@
                 </select>
               </div>
             </div>
-            <div class="hint" style="font-size:10px;margin-top:2px;">Elimina saltos bruscos y clics fundiendo suavemente el final de Seg 1 con el inicio de Seg 2.</div>
+            <div class="hint" style="font-size:10px;margin-top:2px;">El fundido del audio generado se limita al tiempo compartido. Con continuidad H3 es lineal y dura como máximo 0,208 s. La curva elegida se aplica a las pistas externas.</div>
           </div>
 
           <!-- Normalización de pista subida (solo híbrido/guía) -->
