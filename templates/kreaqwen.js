@@ -4389,7 +4389,7 @@ $("btnEnhance")?.addEventListener("click", async () => {
     const src = getRefImageSrc();
     if(!src){ log("⚠️ Modo visión: carga una imagen de referencia primero", "l-err"); return; }
     try {
-      payload.images = [await imageToResizedBase64(src, 768)];
+      payload.images = [await imageToResizedBase64(src, getEnhancerVisionSize())];
     } catch(e){
       log("No se pudo leer la imagen: " + (e.message || e), "l-err");
       return;
@@ -4433,7 +4433,7 @@ $("btnCaption")?.addEventListener("click", async () => {
   $("enhancerOutput").value = "";
   if($("enhancerMetaInfo")) $("enhancerMetaInfo").textContent = "";
   try {
-    const b64 = await imageToResizedBase64(src, 768);
+    const b64 = await imageToResizedBase64(src, getEnhancerVisionSize());
     const userPrompt = $("prompt").value.trim();
     const captionPrompt = userPrompt
       ? `Describe this image. User guidance: ${userPrompt}`

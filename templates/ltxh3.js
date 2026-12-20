@@ -3162,7 +3162,7 @@ $("btnEnhance").addEventListener("click", async () => {
   const payload = { model, system, prompt: idea, stream: false, options: { num_ctx: 8192 } };
   if(mode === "vision"){
     if(!inputImage){ log("⚠️ Modo visión: carga una imagen de inicio.", "l-err"); return; }
-    try { payload.images = [await resizeFileToBase64(inputImage.file, 768)]; }
+    try { payload.images = [await resizeFileToBase64(inputImage.file, getEnhancerVisionSize())]; }
     catch(e){ log("❌ No se pudo leer la imagen: " + (e.message || e), "l-err"); return; }
     payload.prompt = idea ? `FIRST FRAME: the image above.\nUSER IDEA (follow it): ${idea}` : "FIRST FRAME: the image above. No user idea: propose a natural continuation.";
   }
@@ -3865,11 +3865,11 @@ async function enhanceVcSection(idx){
   if(enhanceMode === "vision"){
     try {
       if(inputImage?.file){
-        imgs.push(await resizeFileToBase64(inputImage.file, 768));
+        imgs.push(await resizeFileToBase64(inputImage.file, getEnhancerVisionSize()));
         imgNotes.push(`- Attached Image ${imgs.length}: Initial visual reference from Section 1.`);
       }
       if(hasFinalEnd && vcFinalEndImage?.file){
-        imgs.push(await resizeFileToBase64(vcFinalEndImage.file, 768));
+        imgs.push(await resizeFileToBase64(vcFinalEndImage.file, getEnhancerVisionSize()));
         imgNotes.push(`- Attached Image ${imgs.length}: TARGET FINAL END IMAGE (closing frame that Section ${secNum} must converge into).`);
       }
     } catch(e){

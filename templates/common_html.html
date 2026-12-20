@@ -29,6 +29,14 @@
             <select id="enhancerMode"><option value="text">Texto</option><option value="vision">Visión</option></select>
           </div>
           <div class="enhancer-row">
+            <label>Resolución visión <span class="hint">(lado máx. para Ollama/llama.cpp)</span></label>
+            <select id="enhancerVisionSize">
+              <option value="768" selected>768 px (rápido · por defecto)</option>
+              <option value="1024">1024 px (más detalle)</option>
+              <option value="1280">1280 px (máximo detalle)</option>
+            </select>
+          </div>
+          <div class="enhancer-row">
             <label>Estilo</label>
             <select id="enhancerStyle"></select>
           </div>

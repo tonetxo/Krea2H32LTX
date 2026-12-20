@@ -1304,7 +1304,7 @@ $("btnCaption").addEventListener("click", async () => {
   $("enhancerOutput").value = "";
   if($("enhancerMetaInfo")) $("enhancerMetaInfo").textContent = "";
   try {
-    const b64 = await getVisibleRegionBase64(refImgEl.src, "refWrap", 768);
+    const b64 = await getVisibleRegionBase64(refImgEl.src, "refWrap", getEnhancerVisionSize());
     const userPrompt = $("prompt").value.trim();
     const captionPrompt = userPrompt
       ? `Describe this image. User guidance: ${userPrompt}`

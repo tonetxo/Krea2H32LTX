@@ -2245,15 +2245,15 @@ async function enhanceVcSection(idx){
       if(currentMode === "r2v"){
         const firstRef = refImages.find(r => r.local);
         if(firstRef?.local){
-          imgs.push(await refImageToResizedBase64(firstRef.local, 768));
+          imgs.push(await refImageToResizedBase64(firstRef.local, getEnhancerVisionSize()));
           imgNotes.push(`- Attached Image ${imgs.length}: Visual style/subject reference from Section 1.`);
         }
       } else if(localFirstFile){
-        imgs.push(await resizeFileToBase64(localFirstFile, 768));
+        imgs.push(await resizeFileToBase64(localFirstFile, getEnhancerVisionSize()));
         imgNotes.push(`- Attached Image ${imgs.length}: Initial visual reference from Section 1.`);
       }
       if(hasFinalEnd && localVcFinalEndFile){
-        imgs.push(await resizeFileToBase64(localVcFinalEndFile, 768));
+        imgs.push(await resizeFileToBase64(localVcFinalEndFile, getEnhancerVisionSize()));
         imgNotes.push(`- Attached Image ${imgs.length}: TARGET FINAL END IMAGE (closing frame that Section ${secNum} must converge into at the end).`);
       }
     } catch(e){
@@ -8583,7 +8583,7 @@ $("btnEnhance").addEventListener("click", async () => {
         payload.images = [];
         for(const src of imgs){
           try {
-            payload.images.push(await refImageToResizedBase64(src, 768));
+            payload.images.push(await refImageToResizedBase64(src, getEnhancerVisionSize()));
           } catch(e){
             log(`⚠️ No se pudo leer la imagen de referencia: ${e.message || e}`, "l-err");
           }
@@ -8604,7 +8604,7 @@ $("btnEnhance").addEventListener("click", async () => {
         const targetFile = localLastFile || localFirstFile;
         if(!targetFile){ log("Selecciona la imagen final (ultimo frame) para el modo L2VA", "l-err"); return; }
         try {
-          const b64 = await resizeFileToBase64(targetFile, 768);
+          const b64 = await resizeFileToBase64(targetFile, getEnhancerVisionSize());
           payload.images = [b64];
           payload.prompt = userPrompt
             ? `TARGET CLOSING IMAGE (final frame, Picture 1): see above. User hint / backstory: ${userPrompt}`
@@ -8618,14 +8618,14 @@ $("btnEnhance").addEventListener("click", async () => {
         try {
           const wantsTwoFrames = (styleKey === "D");
           if(wantsTwoFrames && localLastFile){
-            const b64First = await resizeFileToBase64(localFirstFile, 768);
-            const b64Last = await resizeFileToBase64(localLastFile, 768);
+            const b64First = await resizeFileToBase64(localFirstFile, getEnhancerVisionSize());
+            const b64Last = await resizeFileToBase64(localLastFile, getEnhancerVisionSize());
             payload.images = [b64First, b64Last];
             payload.prompt = userPrompt
               ? `FIRST IMAGE (opening frame, Picture 1): see above. SECOND IMAGE (closing frame, Picture 2): see above. User hint: ${userPrompt}`
               : "FIRST IMAGE (opening frame, Picture 1): see above. SECOND IMAGE (closing frame, Picture 2): see above.";
           } else {
-            const b64 = await resizeFileToBase64(localFirstFile, 768);
+            const b64 = await resizeFileToBase64(localFirstFile, getEnhancerVisionSize());
             payload.images = [b64];
           }
         } catch(e) {
@@ -8656,7 +8656,7 @@ $("btnEnhance").addEventListener("click", async () => {
 });
 
 // Helper robusto para convertir cualquier referencia de imagen (dataURL, File, Blob) a base64 JPEG redimensionado.
-async function refImageToResizedBase64(src, maxSide = 768){
+async function refImageToResizedBase64(src, maxSide = getEnhancerVisionSize()){
   let file;
   if(typeof src === "string"){
     if(src.startsWith("data:")){

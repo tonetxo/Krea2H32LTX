@@ -1438,6 +1438,10 @@ function saveEnhancerState(patch){
   try { localStorage.setItem(enhancerStateKey(), JSON.stringify(next)); } catch(_){}
   return next;
 }
+function getEnhancerVisionSize(){
+  const v = parseInt($("enhancerVisionSize")?.value || loadEnhancerState().visionSize || "768", 10);
+  return [768, 1024, 1280].includes(v) ? v : 768;
+}
 
 function populateStyleSelect(data, mode, preferredKey = null){
   const sel = $("enhancerStyle");
@@ -2247,7 +2251,7 @@ function gcd(a, b){ return b ? gcd(b, a % b) : a; }
 // Redimensiona un File/Blob a un lado máximo (manteniendo proporción) y devuelve
 // base64 JPEG (sin el prefijo data:). Útil para enviar imágenes a Ollama sin
 // superar el tope de body del servidor (~4 MB por defecto).
-async function resizeFileToBase64(file, maxSide){
+async function resizeFileToBase64(file, maxSide = getEnhancerVisionSize()){
   const bitmap = await createImageBitmap(file);
   const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
   const w = Math.max(1, Math.round(bitmap.width * scale));
@@ -2260,7 +2264,7 @@ async function resizeFileToBase64(file, maxSide){
 }
 
 // Variante que acepta una URL (usada por Krea2 desde refImg.src).
-async function imageToResizedBase64(srcUrl, maxSide){
+async function imageToResizedBase64(srcUrl, maxSide = getEnhancerVisionSize()){
   const resp = await fetch(srcUrl);
   const blob = await resp.blob();
   return resizeFileToBase64(blob, maxSide);
@@ -2745,6 +2749,9 @@ function initCommon(){
     const mode = $("enhancerMode").value;
     saveEnhancerState({ styles: { [mode]: styleVal } });
   });
+  $("enhancerVisionSize")?.addEventListener("change", () => {
+    saveEnhancerState({ visionSize: parseInt($("enhancerVisionSize").value, 10) || 768 });
+  });
   $("enhancerChainMode")?.addEventListener("change", () => {
     saveEnhancerState({ chainMode: $("enhancerChainMode").value });
   });
@@ -2924,6 +2931,9 @@ function initCommon(){
   if(_initSt.mode && $("enhancerMode") && Array.from($("enhancerMode").options).some(o => o.value === _initSt.mode)){
     $("enhancerMode").value = _initSt.mode;
   }
+  if(_initSt.visionSize && $("enhancerVisionSize") && Array.from($("enhancerVisionSize").options).some(o => o.value === String(_initSt.visionSize))){
+    $("enhancerVisionSize").value = String(_initSt.visionSize);
+  }
   const _initMode = $("enhancerMode").value;
   populateStyleSelect(loadSysPrompts(), _initMode, _initSt.styles?.[_initMode] || null);
   if(_initSt.ltx2Temperature !== undefined && $("ltx2Temperature")){
@@ -2950,6 +2960,8 @@ function initCommon(){
       const stKey = $("enhancerStyle")?.value;
       if(stKey) patch.styles = { [mode]: stKey };
     }
+    const vs = parseInt($("enhancerVisionSize")?.value || "", 10);
+    if(vs) patch.visionSize = vs;
     const chain = $("enhancerChainMode")?.value;
     if(chain) patch.chainMode = chain;
     const temp = $("ltx2Temperature")?.value;

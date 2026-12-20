@@ -1497,18 +1497,18 @@ async function enhanceVcSection(idx){
     try {
       const firstSrc = $("inputImg")?.getAttribute("src");
       if(localFile){
-        imgs.push(await resizeFileToBase64(localFile, 768));
+        imgs.push(await resizeFileToBase64(localFile, getEnhancerVisionSize()));
         imgNotes.push(`- Attached Image ${imgs.length}: Initial visual reference from Section 1.`);
       } else if(firstSrc){
-        imgs.push(await imageToResizedBase64(firstSrc, 768));
+        imgs.push(await imageToResizedBase64(firstSrc, getEnhancerVisionSize()));
         imgNotes.push(`- Attached Image ${imgs.length}: Initial visual reference from Section 1.`);
       }
       const endSrc = $("vcFinalEndImg")?.getAttribute("src");
       if(hasFinalEnd && localVcFinalEndFile){
-        imgs.push(await resizeFileToBase64(localVcFinalEndFile, 768));
+        imgs.push(await resizeFileToBase64(localVcFinalEndFile, getEnhancerVisionSize()));
         imgNotes.push(`- Attached Image ${imgs.length}: TARGET FINAL END IMAGE (closing frame that Section ${secNum} must converge into at the end).`);
       } else if(hasFinalEnd && endSrc){
-        imgs.push(await imageToResizedBase64(endSrc, 768));
+        imgs.push(await imageToResizedBase64(endSrc, getEnhancerVisionSize()));
         imgNotes.push(`- Attached Image ${imgs.length}: TARGET FINAL END IMAGE (closing frame that Section ${secNum} must converge into at the end).`);
       }
     } catch(e){
@@ -5242,7 +5242,7 @@ $("btnEnhance").addEventListener("click", async () => {
       return;
     }
     try {
-      payload.images = [await imageToResizedBase64(firstSrc, 768), await imageToResizedBase64(lastSrc, 768)];
+      payload.images = [await imageToResizedBase64(firstSrc, getEnhancerVisionSize()), await imageToResizedBase64(lastSrc, getEnhancerVisionSize())];
     } catch(e) {
       log("No se pudieron leer las imágenes: "+(e.message || e), "l-err");
       return;
@@ -5252,7 +5252,7 @@ $("btnEnhance").addEventListener("click", async () => {
   } else if(mode === "vision"){
     if(!localFile){ log("No hay imagen de entrada para modo vision", "l-err"); return; }
     try {
-      const b64 = await resizeFileToBase64(localFile, 768);
+      const b64 = await resizeFileToBase64(localFile, getEnhancerVisionSize());
       payload.images = [b64];
     } catch(e) {
       log("No se pudo leer la imagen: "+(e.message || e), "l-err");

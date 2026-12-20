@@ -7340,13 +7340,13 @@ window.addEventListener("DOMContentLoaded", () => {
           const slot = mediaSlots[slotIdx];
           if(!slot) return null;
           if(slot.file){
-            return await resizeFileToBase64(slot.file, 768);
+            return await resizeFileToBase64(slot.file, getEnhancerVisionSize());
           } else if(slot.dataUrl){
             if(slot.dataUrl.startsWith("data:")){
               const blob = dataUrlToBlob(slot.dataUrl);
-              return await resizeFileToBase64(blob, 768);
+              return await resizeFileToBase64(blob, getEnhancerVisionSize());
             } else {
-              return await imageToResizedBase64(slot.dataUrl, 768);
+              return await imageToResizedBase64(slot.dataUrl, getEnhancerVisionSize());
             }
           }
           return null;
